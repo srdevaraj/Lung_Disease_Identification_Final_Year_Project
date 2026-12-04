@@ -1,7 +1,8 @@
-"""Application configuration for Phase 2 AI inference and paths."""
+"""Application configuration loaded from `.env` and environment variables."""
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from functools import lru_cache
@@ -24,6 +25,29 @@ def _resolve_backend_path(raw_path: str) -> Path:
     return (BACKEND_DIR / path).resolve()
 
 
+def _parse_bool(raw_value: str | None, default: bool = False) -> bool:
+    """Parse common boolean environment string values."""
+    if raw_value is None:
+        return default
+    return raw_value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_cors_origins(raw_value: str | None) -> tuple[str, ...]:
+    """Parse CORS origins from a JSON array string or comma-separated list."""
+    default = ("http://localhost:5173", "http://127.0.0.1:5173")
+    if not raw_value or not raw_value.strip():
+        return default
+    text = raw_value.strip()
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return tuple(str(item).strip() for item in parsed if str(item).strip())
+        except ValueError:
+            pass
+    return tuple(item.strip() for item in text.split(",") if item.strip()) or default
+
+
 @dataclass(frozen=True)
 class Settings:
     """Typed runtime settings loaded from environment variables."""
@@ -32,6 +56,14 @@ class Settings:
     cura_model_dir: Path
     cura_config_path: Path
     cura_thresholds_path: Path
+    app_name: str = "Chest X-Ray GenAI System"
+    app_env: str = "development"
+    debug: bool = True
+    app_version: str = "0.1.0"
+    api_version: str = "v1"
+    api_v1_prefix: str = "/api/v1"
+    log_level: str = "INFO"
+    cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
 
 
 @lru_cache(maxsize=1)
@@ -54,11 +86,24 @@ def get_settings() -> Settings:
         else cura_model_dir / "ensemble_thresholds.json"
     )
 
+    api_v1_prefix = os.getenv("API_V1_PREFIX", "/api/v1").strip() or "/api/v1"
+    if not api_v1_prefix.startswith("/"):
+        api_v1_prefix = f"/{api_v1_prefix}"
+
     return Settings(
         device=device,
         cura_model_dir=cura_model_dir,
         cura_config_path=cura_config_path,
         cura_thresholds_path=cura_thresholds_path,
+        app_name=os.getenv("APP_NAME", "Chest X-Ray GenAI System").strip()
+        or "Chest X-Ray GenAI System",
+        app_env=os.getenv("APP_ENV", "development").strip() or "development",
+        debug=_parse_bool(os.getenv("DEBUG"), default=True),
+        app_version=os.getenv("APP_VERSION", "0.1.0").strip() or "0.1.0",
+        api_version="v1",
+        api_v1_prefix=api_v1_prefix.rstrip("/"),
+        log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+        cors_origins=_parse_cors_origins(os.getenv("CORS_ORIGINS")),
     )
 
 

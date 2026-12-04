@@ -162,6 +162,35 @@ class CuraModelLoader:
         with cls._lock:
             cls._cache.clear()
 
+    @classmethod
+    def get_status(cls, settings: Settings | None = None) -> dict[str, object]:
+        """Report lazy Cura initialization status without loading weights or exposing paths."""
+        active_settings = settings or get_settings()
+        cache_key = (
+            active_settings.cura_model_dir.resolve(),
+            active_settings.cura_config_path.resolve(),
+            active_settings.cura_thresholds_path.resolve(),
+            active_settings.device,
+        )
+
+        with cls._lock:
+            cached = cls._cache.get(cache_key)
+
+        required_files = [
+            active_settings.cura_config_path,
+            active_settings.cura_thresholds_path,
+            *(active_settings.cura_model_dir / name for name in CHECKPOINT_FILENAMES.values()),
+        ]
+        weights_available = all(path.is_file() for path in required_files)
+
+        return {
+            "loading_strategy": "lazy",
+            "initialized": cached is not None,
+            "loaded_architectures": list(cached.architectures) if cached is not None else [],
+            "configured_architectures": list(CHECKPOINT_FILENAMES.keys()),
+            "weights_available": weights_available,
+        }
+
     @staticmethod
     def _load_bundle(active_settings: Settings) -> CuraModelBundle:
         """Validate config/thresholds and load all three Cura checkpoints on CPU."""
