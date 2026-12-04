@@ -14,7 +14,7 @@ NON_DIAGNOSTIC_DISCLAIMER = (
 )
 
 GRADCAM_EXPLANATION_NOTE = (
-    "Model attention explanation (Grad-CAM) computed from raw class logits. "
+    "Approximate model attention explanation (Grad-CAM) computed from raw class logits. "
     "Heatmaps indicate relative model attention regions, not exact disease segmentation "
     "masks or medically verified abnormality boundaries."
 )

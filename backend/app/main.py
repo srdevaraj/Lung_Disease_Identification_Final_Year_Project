@@ -1,19 +1,29 @@
-"""FastAPI application entrypoint and lifecycle management."""
+"""FastAPI application entrypoint, lifecycle management, and exception handlers."""
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.v1.api import api_router
 from app.core.config import get_settings
+from app.core.exceptions import (
+    FileValidationError,
+    GradCAMError,
+    ImagePreprocessingError,
+    ModelLoadError,
+    PredictionError,
+)
 from app.core.logging import configure_logging, get_logger
 from app.middleware.request_logging import RequestLoggingMiddleware
 from app.schemas.health import RootInfoResponse
 from app.services.ai.model_loader import CuraModelLoader
 from app.services.health_service import HealthService
+
+logger = get_logger("app.main")
 
 
 @asynccontextmanager
@@ -21,7 +31,6 @@ async def lifespan(app: FastAPI):
     """Manage application startup and shutdown without eagerly loading AI weights."""
     active_settings = get_settings()
     configure_logging(active_settings.log_level)
-    logger = get_logger("app.main")
 
     logger.info(
         "Starting %s (version=%s, env=%s, device=%s, model_loading=lazy)",
@@ -35,6 +44,63 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Shutting down %s", active_settings.app_name)
         CuraModelLoader.clear_cache()
+
+
+def _register_exception_handlers(application: FastAPI) -> None:
+    """Register centralized exception handlers that never expose paths or tracebacks."""
+
+    @application.exception_handler(FileValidationError)
+    async def handle_file_validation_error(
+        request: Request, exc: FileValidationError
+    ) -> JSONResponse:
+        logger.warning("Upload validation failed (%d): %s", exc.status_code, exc.message)
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+
+    @application.exception_handler(ImagePreprocessingError)
+    async def handle_image_preprocessing_error(
+        request: Request, exc: ImagePreprocessingError
+    ) -> JSONResponse:
+        logger.warning("Image preprocessing failed: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "Invalid or unreadable chest X-ray image."},
+        )
+
+    @application.exception_handler(GradCAMError)
+    async def handle_gradcam_error(request: Request, exc: GradCAMError) -> JSONResponse:
+        msg = str(exc)
+        if msg.startswith(("Unsupported", "Disease name must be")):
+            logger.warning("Grad-CAM request validation error: %s", msg)
+            return JSONResponse(status_code=400, content={"detail": msg})
+        logger.error("Grad-CAM runtime failure: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Failed to generate Grad-CAM attention explanation."},
+        )
+
+    @application.exception_handler(ModelLoadError)
+    async def handle_model_load_error(request: Request, exc: ModelLoadError) -> JSONResponse:
+        logger.error("Model load failure: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "AI analysis models are currently unavailable."},
+        )
+
+    @application.exception_handler(PredictionError)
+    async def handle_prediction_error(request: Request, exc: PredictionError) -> JSONResponse:
+        logger.error("Prediction failure: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Failed to complete chest X-ray classification."},
+        )
+
+    @application.exception_handler(Exception)
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        logger.error("Unhandled exception on %s: %s", request.url.path, type(exc).__name__)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "An unexpected internal server error occurred."},
+        )
 
 
 def create_app() -> FastAPI:
@@ -64,6 +130,7 @@ def create_app() -> FastAPI:
     )
     application.add_middleware(RequestLoggingMiddleware)
 
+    _register_exception_handlers(application)
     application.include_router(api_router, prefix=active_settings.api_v1_prefix)
 
     @application.get(

@@ -64,6 +64,18 @@ class Settings:
     api_v1_prefix: str = "/api/v1"
     log_level: str = "INFO"
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
+    max_upload_size_mb: int = 10
+
+
+def _parse_positive_int(raw_value: str | None, default: int) -> int:
+    """Parse a positive integer environment value with safe fallback."""
+    if raw_value is None or not raw_value.strip():
+        return default
+    try:
+        parsed = int(raw_value.strip())
+        return parsed if parsed > 0 else default
+    except ValueError:
+        return default
 
 
 @lru_cache(maxsize=1)
@@ -104,6 +116,7 @@ def get_settings() -> Settings:
         api_v1_prefix=api_v1_prefix.rstrip("/"),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         cors_origins=_parse_cors_origins(os.getenv("CORS_ORIGINS")),
+        max_upload_size_mb=_parse_positive_int(os.getenv("MAX_UPLOAD_SIZE_MB"), default=10),
     )
 
 

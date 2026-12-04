@@ -1,4 +1,4 @@
-"""Custom exception hierarchy for model loading, preprocessing, and inference."""
+"""Custom exception hierarchy for model loading, validation, preprocessing, and inference."""
 
 
 class ModelLoadError(Exception):
@@ -15,3 +15,12 @@ class PredictionError(Exception):
 
 class GradCAMError(Exception):
     """Raised when Grad-CAM explanation generation fails or receives invalid inputs."""
+
+
+class FileValidationError(Exception):
+    """Raised when an uploaded file fails size, format, or content validation."""
+
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
