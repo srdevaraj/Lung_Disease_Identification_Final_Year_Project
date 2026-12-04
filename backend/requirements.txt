@@ -18,13 +18,16 @@ python-jose[cryptography]>=3.3.0
 passlib[bcrypt]>=1.7.4
 email-validator>=2.2.0
 
-# AI / ML & Pre-trained Model Integration (CPU-ready)
+# AI / ML & Pre-trained Model Integration (CPU-only)
+# Install torch & torchvision first from: https://download.pytorch.org/whl/cpu
 torch>=2.3.0
 torchvision>=0.18.0
+safetensors>=0.4.3
 huggingface-hub>=0.24.0
-transformers>=4.44.0
-timm>=1.0.8
-numpy>=1.26.4,<2.0.0
+numpy>=2.0.0
+# Future phases (MedGemma / MAIRA-2 - do not install in Phase 1):
+# transformers>=4.44.0
+# timm>=1.0.8
 
 # Image Processing & Grad-CAM Visualization
 pillow>=10.4.0
