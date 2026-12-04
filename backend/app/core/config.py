@@ -65,6 +65,7 @@ class Settings:
     log_level: str = "INFO"
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     max_upload_size_mb: int = 10
+    database_url: str = ""
 
 
 def _parse_positive_int(raw_value: str | None, default: int) -> int:
@@ -117,6 +118,7 @@ def get_settings() -> Settings:
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         cors_origins=_parse_cors_origins(os.getenv("CORS_ORIGINS")),
         max_upload_size_mb=_parse_positive_int(os.getenv("MAX_UPLOAD_SIZE_MB"), default=10),
+        database_url=os.getenv("DATABASE_URL", "").strip(),
     )
 
 

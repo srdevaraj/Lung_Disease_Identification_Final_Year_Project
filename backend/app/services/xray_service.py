@@ -1,16 +1,21 @@
-"""Application service orchestrating chest X-ray upload validation, classification, and Grad-CAM."""
+"""Application service orchestrating X-ray validation, AI inference, and DB persistence."""
 
 from __future__ import annotations
 
 import base64
+import uuid
 from typing import Optional
 
 from fastapi import UploadFile
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import GradCAMError
+from app.core.exceptions import AnalysisNotFoundError, DatabaseError, GradCAMError
+from app.models.prediction import Prediction
+from app.models.xray_analysis import XrayAnalysis
+from app.repositories.xray_repository import XrayRepository
 from app.schemas.prediction import (
     GRADCAM_EXPLANATION_NOTE,
+    NON_DIAGNOSTIC_DISCLAIMER,
     CuraClassificationResult,
     GradCAMResult,
 )
@@ -88,16 +93,93 @@ def _to_gradcam_schema(result: GradCAMResult) -> GradCAMResponseSchema:
     )
 
 
+def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
+    """Map a persisted XrayAnalysis ORM record and its predictions into XrayAnalysisResponse."""
+    diseases = [item.disease_name for item in record.predictions]
+    predictions = [
+        DiseasePredictionSchema(
+            disease_name=item.disease_name,
+            probability=item.prediction_score,
+            threshold=item.threshold,
+            predicted=item.predicted,
+            status=item.status,
+        )
+        for item in record.predictions
+    ]
+
+    disease_index: Optional[int] = None
+    if record.gradcam_disease and record.gradcam_disease in diseases:
+        disease_index = diseases.index(record.gradcam_disease)
+
+    gradcam_model_name: Optional[str] = None
+    if record.gradcam_generated:
+        if record.gradcam_granularity == "individual_model" and record.gradcam_architectures:
+            gradcam_model_name = record.gradcam_architectures[0]
+        else:
+            gradcam_model_name = record.model_name
+
+    return XrayAnalysisResponse(
+        analysis_id=record.id,
+        status=record.analysis_status,
+        created_at=record.created_at,
+        image=ImageMetadataSchema(
+            filename=record.original_filename,
+            format=record.image_format,
+            width=record.image_width,
+            height=record.image_height,
+            size_bytes=record.image_size_bytes,
+        ),
+        classification=ClassificationResponseSchema(
+            model_name=record.model_name,
+            ensemble_type=record.ensemble_type,
+            architectures=list(record.architectures),
+            device=record.device,
+            inference_time_ms=record.inference_time_ms,
+            diseases=diseases,
+            predictions=predictions,
+            positive_findings=list(record.positive_findings),
+            any_threshold_crossed=record.any_threshold_crossed,
+            summary_message=record.summary_message,
+            disclaimer=NON_DIAGNOSTIC_DISCLAIMER,
+        ),
+        gradcam=GradCAMResponseSchema(
+            requested=record.gradcam_requested,
+            generated=record.gradcam_generated,
+            reason=record.gradcam_reason,
+            disease_name=record.gradcam_disease,
+            disease_index=disease_index,
+            granularity=record.gradcam_granularity,
+            model_name=gradcam_model_name,
+            architectures_used=list(record.gradcam_architectures or []),
+            target_layers=dict(record.gradcam_target_layers or {}),
+            colormap=record.gradcam_colormap,
+            original_size=(
+                [record.image_height, record.image_width]
+                if record.gradcam_generated
+                else None
+            ),
+            device=record.device if record.gradcam_generated else None,
+            processing_time_ms=record.gradcam_processing_time_ms,
+            image_mime_type="image/png",
+            heatmap_png_base64=None,
+            overlay_png_base64=None,
+            explanation_note=GRADCAM_EXPLANATION_NOTE,
+        ),
+    )
+
+
 class XrayService:
-    """Coordinates image upload validation, Cura classification, and Grad-CAM."""
+    """Coordinates upload validation, Cura classification, Grad-CAM, and persistence."""
 
     def __init__(
         self,
+        xray_repository: XrayRepository | None = None,
         prediction_service: PredictionService | None = None,
         localization_service: LocalizationService | None = None,
         settings: Settings | None = None,
     ) -> None:
         self._settings = settings or get_settings()
+        self._xray_repository = xray_repository
         self._prediction_service = prediction_service or PredictionService(settings=self._settings)
         self._localization_service = localization_service or LocalizationService(
             settings=self._settings
@@ -110,7 +192,10 @@ class XrayService:
         gradcam_architecture: Optional[str] = "ensemble",
         gradcam_disease: Optional[str] = None,
     ) -> XrayAnalysisResponse:
-        """Validate an uploaded X-ray and run Cura classification + optional Grad-CAM."""
+        """Validate upload, run classification + optional Grad-CAM, and persist analysis."""
+        if self._xray_repository is None:
+            raise DatabaseError("Database repository is not configured.")
+
         validated = await read_and_validate_xray_upload(
             upload_file=upload_file,
             max_upload_size_mb=self._settings.max_upload_size_mb,
@@ -180,8 +265,50 @@ class XrayService:
                 )
                 gradcam_schema = _to_gradcam_schema(cam_result)
 
+        analysis_id = uuid.uuid4()
+        analysis_record = XrayAnalysis(
+            id=analysis_id,
+            original_filename=validated.filename,
+            image_format=validated.image_format,
+            image_width=validated.width,
+            image_height=validated.height,
+            image_size_bytes=validated.size_bytes,
+            analysis_status="completed",
+            model_name=classification_schema.model_name,
+            ensemble_type=classification_schema.ensemble_type,
+            architectures=list(classification_schema.architectures),
+            device=classification_schema.device,
+            inference_time_ms=classification_schema.inference_time_ms,
+            any_threshold_crossed=classification_schema.any_threshold_crossed,
+            positive_findings=list(classification_schema.positive_findings),
+            summary_message=classification_schema.summary_message,
+            gradcam_requested=gradcam_schema.requested,
+            gradcam_generated=gradcam_schema.generated,
+            gradcam_disease=gradcam_schema.disease_name,
+            gradcam_granularity=gradcam_schema.granularity,
+            gradcam_architectures=list(gradcam_schema.architectures_used),
+            gradcam_target_layers=dict(gradcam_schema.target_layers),
+            gradcam_colormap=gradcam_schema.colormap,
+            gradcam_processing_time_ms=gradcam_schema.processing_time_ms,
+            gradcam_reason=gradcam_schema.reason,
+        )
+        prediction_records = [
+            Prediction(
+                disease_name=item.disease_name,
+                prediction_score=item.probability,
+                threshold=item.threshold,
+                predicted=item.predicted,
+                status=item.status,
+            )
+            for item in classification_schema.predictions
+        ]
+
+        persisted = self._xray_repository.create_analysis(analysis_record, prediction_records)
+
         return XrayAnalysisResponse(
-            status="completed",
+            analysis_id=persisted.id,
+            status=persisted.analysis_status,
+            created_at=persisted.created_at,
             image=ImageMetadataSchema(
                 filename=validated.filename,
                 format=validated.image_format,
@@ -192,3 +319,14 @@ class XrayService:
             classification=classification_schema,
             gradcam=gradcam_schema,
         )
+
+    def get_analysis_by_id(self, analysis_id: uuid.UUID) -> XrayAnalysisResponse:
+        """Retrieve a persisted chest X-ray analysis by its unique ID."""
+        if self._xray_repository is None:
+            raise DatabaseError("Database repository is not configured.")
+
+        record = self._xray_repository.get_analysis_by_id(analysis_id)
+        if record is None:
+            raise AnalysisNotFoundError(f"X-ray analysis '{analysis_id}' was not found.")
+
+        return _orm_to_response(record)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, Field
@@ -68,9 +70,11 @@ class GradCAMResponseSchema(BaseModel):
 
 
 class XrayAnalysisResponse(BaseModel):
-    """Complete API response for `POST /api/v1/xray/analyze`."""
+    """Complete API response for persisted chest X-ray analysis."""
 
+    analysis_id: uuid.UUID
     status: str = "completed"
+    created_at: datetime
     image: ImageMetadataSchema
     classification: ClassificationResponseSchema
     gradcam: GradCAMResponseSchema

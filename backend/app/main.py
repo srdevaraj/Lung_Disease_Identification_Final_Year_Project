@@ -11,6 +11,8 @@ from fastapi.responses import JSONResponse
 from app.api.v1.api import api_router
 from app.core.config import get_settings
 from app.core.exceptions import (
+    AnalysisNotFoundError,
+    DatabaseError,
     FileValidationError,
     GradCAMError,
     ImagePreprocessingError,
@@ -92,6 +94,20 @@ def _register_exception_handlers(application: FastAPI) -> None:
         return JSONResponse(
             status_code=500,
             content={"detail": "Failed to complete chest X-ray classification."},
+        )
+
+    @application.exception_handler(AnalysisNotFoundError)
+    async def handle_analysis_not_found_error(
+        request: Request, exc: AnalysisNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @application.exception_handler(DatabaseError)
+    async def handle_database_error(request: Request, exc: DatabaseError) -> JSONResponse:
+        logger.error("Database failure on %s: %s", request.url.path, type(exc).__name__)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database service is temporarily unavailable."},
         )
 
     @application.exception_handler(Exception)

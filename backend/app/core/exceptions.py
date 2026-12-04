@@ -24,3 +24,11 @@ class FileValidationError(Exception):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+
+
+class DatabaseError(Exception):
+    """Raised when database connectivity or persistence fails."""
+
+
+class AnalysisNotFoundError(Exception):
+    """Raised when a requested X-ray analysis record does not exist."""
