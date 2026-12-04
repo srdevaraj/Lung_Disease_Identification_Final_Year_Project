@@ -11,3 +11,7 @@ class ImagePreprocessingError(Exception):
 
 class PredictionError(Exception):
     """Raised when model inference fails."""
+
+
+class GradCAMError(Exception):
+    """Raised when Grad-CAM explanation generation fails or receives invalid inputs."""

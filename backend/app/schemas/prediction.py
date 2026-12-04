@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from typing import Optional
+
+import numpy as np
 
 
 NON_DIAGNOSTIC_DISCLAIMER = (
     "Decision-support output only. Model probabilities and threshold flags are not "
     "confirmed medical diagnoses and must be reviewed by a qualified clinician."
+)
+
+GRADCAM_EXPLANATION_NOTE = (
+    "Model attention explanation (Grad-CAM) computed from raw class logits. "
+    "Heatmaps indicate relative model attention regions, not exact disease segmentation "
+    "masks or medically verified abnormality boundaries."
 )
 
 
@@ -56,4 +65,43 @@ class CuraClassificationResult:
             "any_threshold_crossed": self.any_threshold_crossed,
             "summary_message": self.summary_message,
             "disclaimer": self.disclaimer,
+        }
+
+
+@dataclass(frozen=True)
+class GradCAMResult:
+    """Structured Grad-CAM model-attention explanation output."""
+
+    disease_name: str
+    disease_index: int
+    granularity: str
+    model_name: str
+    architectures_used: list[str]
+    target_layers: dict[str, str]
+    colormap: str
+    original_size: tuple[int, int]
+    device: str
+    processing_time_ms: float
+    original_image: Optional[np.ndarray] = field(default=None, repr=False)
+    grayscale_cam: Optional[np.ndarray] = field(default=None, repr=False)
+    heatmap_image: Optional[np.ndarray] = field(default=None, repr=False)
+    overlay_image: Optional[np.ndarray] = field(default=None, repr=False)
+    heatmap_png_bytes: Optional[bytes] = field(default=None, repr=False)
+    overlay_png_bytes: Optional[bytes] = field(default=None, repr=False)
+    explanation_note: str = GRADCAM_EXPLANATION_NOTE
+
+    def to_metadata_dict(self) -> dict:
+        """Return JSON-serializable explanation metadata without binary image payloads."""
+        return {
+            "disease_name": self.disease_name,
+            "disease_index": self.disease_index,
+            "granularity": self.granularity,
+            "model_name": self.model_name,
+            "architectures_used": list(self.architectures_used),
+            "target_layers": dict(self.target_layers),
+            "colormap": self.colormap,
+            "original_size": list(self.original_size),
+            "device": self.device,
+            "processing_time_ms": self.processing_time_ms,
+            "explanation_note": self.explanation_note,
         }
