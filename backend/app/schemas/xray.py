@@ -73,8 +73,38 @@ class XrayAnalysisResponse(BaseModel):
     """Complete API response for persisted chest X-ray analysis."""
 
     analysis_id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
     status: str = "completed"
     created_at: datetime
     image: ImageMetadataSchema
     classification: ClassificationResponseSchema
     gradcam: GradCAMResponseSchema
+
+
+class XrayHistoryItemSchema(BaseModel):
+    """Lightweight history entry excluding image bytes and Base64 heatmaps."""
+
+    analysis_id: uuid.UUID
+    created_at: datetime
+    status: str
+    filename: Optional[str] = None
+    image_format: str
+    device: str
+    inference_time_ms: float
+    any_threshold_crossed: bool
+    positive_findings: list[str]
+    summary_message: str
+    predictions: list[DiseasePredictionSchema]
+    gradcam_generated: bool
+    gradcam_disease: Optional[str] = None
+    disclaimer: str = NON_DIAGNOSTIC_DISCLAIMER
+
+
+class XrayHistoryResponse(BaseModel):
+    """Paginated chest X-ray analysis history for the authenticated user."""
+
+    items: list[XrayHistoryItemSchema]
+    page: int
+    page_size: int
+    total_items: int
+    total_pages: int

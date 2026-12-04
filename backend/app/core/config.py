@@ -66,6 +66,9 @@ class Settings:
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     max_upload_size_mb: int = 10
     database_url: str = ""
+    jwt_secret_key: str = ""
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 60
 
 
 def _parse_positive_int(raw_value: str | None, default: int) -> int:
@@ -119,6 +122,16 @@ def get_settings() -> Settings:
         cors_origins=_parse_cors_origins(os.getenv("CORS_ORIGINS")),
         max_upload_size_mb=_parse_positive_int(os.getenv("MAX_UPLOAD_SIZE_MB"), default=10),
         database_url=os.getenv("DATABASE_URL", "").strip(),
+        jwt_secret_key=(
+            os.getenv("JWT_SECRET_KEY") or os.getenv("SECRET_KEY") or ""
+        ).strip(),
+        jwt_algorithm=(
+            os.getenv("JWT_ALGORITHM") or os.getenv("ALGORITHM") or "HS256"
+        ).strip()
+        or "HS256",
+        access_token_expire_minutes=_parse_positive_int(
+            os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES"), default=60
+        ),
     )
 
 

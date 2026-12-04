@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
@@ -49,30 +49,50 @@ class XrayRepository:
             logger.error("Failed to persist X-ray analysis: %s", type(exc).__name__)
             raise DatabaseError("Failed to persist chest X-ray analysis record.") from exc
 
-    def get_analysis_by_id(self, analysis_id: uuid.UUID) -> XrayAnalysis | None:
-        """Retrieve a persisted XrayAnalysis with its ordered Prediction rows."""
+    def get_analysis_by_id(
+        self,
+        analysis_id: uuid.UUID,
+        user_id: uuid.UUID | None = None,
+    ) -> XrayAnalysis | None:
+        """Retrieve a persisted XrayAnalysis with its Prediction rows, optionally scoped to user_id."""
         try:
             stmt = (
                 select(XrayAnalysis)
                 .options(selectinload(XrayAnalysis.predictions))
                 .where(XrayAnalysis.id == analysis_id)
             )
+            if user_id is not None:
+                stmt = stmt.where(XrayAnalysis.user_id == user_id)
             return self._db.execute(stmt).scalar_one_or_none()
         except SQLAlchemyError as exc:
             logger.error("Failed to retrieve X-ray analysis: %s", type(exc).__name__)
             raise DatabaseError("Failed to retrieve chest X-ray analysis record.") from exc
 
-    def list_analyses(self, limit: int = 20, offset: int = 0) -> list[XrayAnalysis]:
-        """List recent X-ray analyses ordered newest-first."""
+    def list_analyses_for_user(
+        self,
+        user_id: uuid.UUID,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> tuple[list[XrayAnalysis], int]:
+        """Return paginated analyses owned by `user_id` sorted newest-first, plus total count."""
         try:
+            count_stmt = (
+                select(func.count())
+                .select_from(XrayAnalysis)
+                .where(XrayAnalysis.user_id == user_id)
+            )
+            total_items = int(self._db.execute(count_stmt).scalar_one())
+
             stmt = (
                 select(XrayAnalysis)
                 .options(selectinload(XrayAnalysis.predictions))
-                .order_by(XrayAnalysis.created_at.desc())
+                .where(XrayAnalysis.user_id == user_id)
+                .order_by(XrayAnalysis.created_at.desc(), XrayAnalysis.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
-            return list(self._db.execute(stmt).scalars().all())
+            records = list(self._db.execute(stmt).scalars().all())
+            return records, total_items
         except SQLAlchemyError as exc:
-            logger.error("Failed to list X-ray analyses: %s", type(exc).__name__)
-            raise DatabaseError("Failed to retrieve chest X-ray analysis records.") from exc
+            logger.error("Failed to list user X-ray analyses: %s", type(exc).__name__)
+            raise DatabaseError("Failed to retrieve chest X-ray analysis history.") from exc

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import uuid
 from typing import Optional
 
@@ -25,6 +26,8 @@ from app.schemas.xray import (
     GradCAMResponseSchema,
     ImageMetadataSchema,
     XrayAnalysisResponse,
+    XrayHistoryItemSchema,
+    XrayHistoryResponse,
 )
 from app.services.localization_service import LocalizationService
 from app.services.prediction_service import PredictionService
@@ -93,10 +96,9 @@ def _to_gradcam_schema(result: GradCAMResult) -> GradCAMResponseSchema:
     )
 
 
-def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
-    """Map a persisted XrayAnalysis ORM record and its predictions into XrayAnalysisResponse."""
-    diseases = [item.disease_name for item in record.predictions]
-    predictions = [
+def _orm_predictions_to_schema(record: XrayAnalysis) -> list[DiseasePredictionSchema]:
+    """Convert ORM Prediction rows into Pydantic DiseasePredictionSchema list."""
+    return [
         DiseasePredictionSchema(
             disease_name=item.disease_name,
             probability=item.prediction_score,
@@ -106,6 +108,12 @@ def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
         )
         for item in record.predictions
     ]
+
+
+def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
+    """Map a persisted XrayAnalysis ORM record and its predictions into XrayAnalysisResponse."""
+    diseases = [item.disease_name for item in record.predictions]
+    predictions = _orm_predictions_to_schema(record)
 
     disease_index: Optional[int] = None
     if record.gradcam_disease and record.gradcam_disease in diseases:
@@ -120,6 +128,7 @@ def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
 
     return XrayAnalysisResponse(
         analysis_id=record.id,
+        user_id=record.user_id,
         status=record.analysis_status,
         created_at=record.created_at,
         image=ImageMetadataSchema(
@@ -168,6 +177,26 @@ def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
     )
 
 
+def _orm_to_history_item(record: XrayAnalysis) -> XrayHistoryItemSchema:
+    """Map an XrayAnalysis ORM record into a lightweight history entry (no image payloads)."""
+    return XrayHistoryItemSchema(
+        analysis_id=record.id,
+        created_at=record.created_at,
+        status=record.analysis_status,
+        filename=record.original_filename,
+        image_format=record.image_format,
+        device=record.device,
+        inference_time_ms=record.inference_time_ms,
+        any_threshold_crossed=record.any_threshold_crossed,
+        positive_findings=list(record.positive_findings),
+        summary_message=record.summary_message,
+        predictions=_orm_predictions_to_schema(record),
+        gradcam_generated=record.gradcam_generated,
+        gradcam_disease=record.gradcam_disease,
+        disclaimer=NON_DIAGNOSTIC_DISCLAIMER,
+    )
+
+
 class XrayService:
     """Coordinates upload validation, Cura classification, Grad-CAM, and persistence."""
 
@@ -188,11 +217,12 @@ class XrayService:
     async def analyze_xray(
         self,
         upload_file: UploadFile,
+        user_id: uuid.UUID,
         include_gradcam: bool = True,
         gradcam_architecture: Optional[str] = "ensemble",
         gradcam_disease: Optional[str] = None,
     ) -> XrayAnalysisResponse:
-        """Validate upload, run classification + optional Grad-CAM, and persist analysis."""
+        """Validate upload, run classification + optional Grad-CAM, and persist analysis for user."""
         if self._xray_repository is None:
             raise DatabaseError("Database repository is not configured.")
 
@@ -268,6 +298,7 @@ class XrayService:
         analysis_id = uuid.uuid4()
         analysis_record = XrayAnalysis(
             id=analysis_id,
+            user_id=user_id,
             original_filename=validated.filename,
             image_format=validated.image_format,
             image_width=validated.width,
@@ -307,6 +338,7 @@ class XrayService:
 
         return XrayAnalysisResponse(
             analysis_id=persisted.id,
+            user_id=persisted.user_id,
             status=persisted.analysis_status,
             created_at=persisted.created_at,
             image=ImageMetadataSchema(
@@ -320,13 +352,43 @@ class XrayService:
             gradcam=gradcam_schema,
         )
 
-    def get_analysis_by_id(self, analysis_id: uuid.UUID) -> XrayAnalysisResponse:
-        """Retrieve a persisted chest X-ray analysis by its unique ID."""
+    def get_analysis_by_id(
+        self,
+        analysis_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> XrayAnalysisResponse:
+        """Retrieve a persisted chest X-ray analysis owned by `user_id`."""
         if self._xray_repository is None:
             raise DatabaseError("Database repository is not configured.")
 
-        record = self._xray_repository.get_analysis_by_id(analysis_id)
+        record = self._xray_repository.get_analysis_by_id(analysis_id, user_id=user_id)
         if record is None:
             raise AnalysisNotFoundError(f"X-ray analysis '{analysis_id}' was not found.")
 
         return _orm_to_response(record)
+
+    def list_user_history(
+        self,
+        user_id: uuid.UUID,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> XrayHistoryResponse:
+        """Return paginated analysis history owned by `user_id` sorted newest-first."""
+        if self._xray_repository is None:
+            raise DatabaseError("Database repository is not configured.")
+
+        offset = (page - 1) * page_size
+        records, total_items = self._xray_repository.list_analyses_for_user(
+            user_id=user_id,
+            limit=page_size,
+            offset=offset,
+        )
+        total_pages = math.ceil(total_items / page_size) if total_items > 0 else 0
+
+        return XrayHistoryResponse(
+            items=[_orm_to_history_item(record) for record in records],
+            page=page,
+            page_size=page_size,
+            total_items=total_items,
+            total_pages=total_pages,
+        )

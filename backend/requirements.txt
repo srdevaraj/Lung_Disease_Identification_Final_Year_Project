@@ -14,8 +14,8 @@ alembic>=1.13.2,<2.0.0
 psycopg[binary]>=3.2.0,<4.0.0
 
 # Authentication & Security
-python-jose[cryptography]>=3.3.0
-passlib[bcrypt]>=1.7.4
+pwdlib[argon2]>=0.2.0
+PyJWT>=2.9.0
 email-validator>=2.2.0
 
 # AI / ML & Pre-trained Model Integration (CPU-only)

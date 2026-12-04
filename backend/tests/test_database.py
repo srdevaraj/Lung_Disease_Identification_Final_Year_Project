@@ -17,9 +17,11 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.exceptions import DatabaseError  # noqa: E402
+from app.core.security import get_current_user  # noqa: E402
 from app.db.database import get_engine, get_session_factory, reset_db_cache  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.models.prediction import Prediction  # noqa: E402
+from app.models.user import User  # noqa: E402
 from app.models.xray_analysis import XrayAnalysis  # noqa: E402
 from app.repositories.xray_repository import XrayRepository  # noqa: E402
 from tests.test_xray import DISEASES, THRESHOLDS, _make_image_bytes  # noqa: E402
@@ -42,7 +44,9 @@ class TestPostgreSQLIntegration(unittest.TestCase):
                         db.delete(row)
                 db.commit()
 
-    def _build_sample_analysis(self, analysis_id: uuid.UUID | None = None) -> tuple[XrayAnalysis, list[Prediction]]:
+    def _build_sample_analysis(
+        self, analysis_id: uuid.UUID | None = None
+    ) -> tuple[XrayAnalysis, list[Prediction]]:
         aid = analysis_id or uuid.uuid4()
         analysis = XrayAnalysis(
             id=aid,
@@ -93,16 +97,16 @@ class TestPostgreSQLIntegration(unittest.TestCase):
 
         inspector = inspect(self.engine)
         tables = set(inspector.get_table_names())
+        self.assertIn("users", tables)
         self.assertIn("xray_analyses", tables)
         self.assertIn("predictions", tables)
         self.assertIn("alembic_version", tables)
 
-        # Ensure no image byte columns exist in the schema.
         analysis_cols = {col["name"] for col in inspector.get_columns("xray_analyses")}
+        self.assertIn("user_id", analysis_cols)
         for forbidden in ("image_bytes", "raw_bytes", "heatmap_png_bytes", "overlay_png_bytes"):
             self.assertNotIn(forbidden, analysis_cols)
 
-        # Confirm current DB Alembic revision matches script head.
         alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
         alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
         script_dir = ScriptDirectory.from_config(alembic_cfg)
@@ -138,7 +142,6 @@ class TestPostgreSQLIntegration(unittest.TestCase):
     def test_transaction_rollback_on_duplicate_disease_failure(self) -> None:
         aid = uuid.uuid4()
         analysis, predictions = self._build_sample_analysis(analysis_id=aid)
-        # Inject duplicate disease_name to violate uq_predictions_analysis_disease.
         predictions.append(
             Prediction(
                 disease_name=DISEASES[0],
@@ -154,7 +157,6 @@ class TestPostgreSQLIntegration(unittest.TestCase):
             with self.assertRaises(DatabaseError):
                 repo.create_analysis(analysis, predictions)
 
-        # Verify parent XrayAnalysis row was rolled back and NOT persisted.
         with self.session_factory() as db:
             repo = XrayRepository(db)
             self.assertIsNone(repo.get_analysis_by_id(aid))
@@ -170,15 +172,22 @@ class TestPostgreSQLIntegration(unittest.TestCase):
         finally:
             reset_db_cache()
 
-        # Verify API returns 503 safely when session raises DatabaseError.
         from app.db.session import get_db
 
         app = create_app()
+        stub_user = User(
+            id=uuid.uuid4(),
+            full_name="Stub User",
+            email="stub@example.com",
+            hashed_password="$argon2id$stub_not_used",
+            is_active=True,
+        )
 
         def _broken_db():
             raise DatabaseError("Connection refused to postgresql://postgres:secret@host/db")
             yield  # pragma: no cover
 
+        app.dependency_overrides[get_current_user] = lambda: stub_user
         app.dependency_overrides[get_db] = _broken_db
         png_bytes = _make_image_bytes("PNG")
         with TestClient(app, raise_server_exceptions=False) as client:

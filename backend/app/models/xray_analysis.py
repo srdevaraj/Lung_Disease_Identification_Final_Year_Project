@@ -6,13 +6,14 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, Uuid, func
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.prediction import Prediction
+    from app.models.user import User
 
 
 class XrayAnalysis(Base):
@@ -24,6 +25,12 @@ class XrayAnalysis(Base):
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
     )
     original_filename: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     image_format: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -65,6 +72,7 @@ class XrayAnalysis(Base):
         nullable=False,
     )
 
+    user: Mapped[Optional["User"]] = relationship(back_populates="analyses")
     predictions: Mapped[list["Prediction"]] = relationship(
         back_populates="analysis",
         cascade="all, delete-orphan",

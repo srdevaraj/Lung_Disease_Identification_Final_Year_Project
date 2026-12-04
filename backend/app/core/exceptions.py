@@ -32,3 +32,11 @@ class DatabaseError(Exception):
 
 class AnalysisNotFoundError(Exception):
     """Raised when a requested X-ray analysis record does not exist."""
+
+
+class AuthenticationError(Exception):
+    """Raised when credentials or JWT bearer authentication fail."""
+
+
+class DuplicateEmailError(Exception):
+    """Raised when attempting to register an already registered email address."""

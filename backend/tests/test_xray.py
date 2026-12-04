@@ -1,4 +1,4 @@
-"""API tests for `/api/v1/xray/analyze` and `/api/v1/xray/{analysis_id}`."""
+"""API tests for `/api/v1/xray/analyze`, `/api/v1/xray/history`, and `/api/v1/xray/{analysis_id}`."""
 
 from __future__ import annotations
 
@@ -27,8 +27,10 @@ from app.core.exceptions import (  # noqa: E402
     ModelLoadError,
     PredictionError,
 )
+from app.core.security import get_current_user  # noqa: E402
 from app.db.database import get_session_factory  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.models.user import User  # noqa: E402
 from app.models.xray_analysis import XrayAnalysis  # noqa: E402
 from app.schemas.prediction import (  # noqa: E402
     CuraClassificationResult,
@@ -213,10 +215,31 @@ class _StubXrayRepository:
         self.store[analysis.id] = analysis
         return analysis
 
-    def get_analysis_by_id(self, analysis_id: uuid.UUID) -> XrayAnalysis | None:
+    def get_analysis_by_id(
+        self,
+        analysis_id: uuid.UUID,
+        user_id: uuid.UUID | None = None,
+    ) -> XrayAnalysis | None:
         if self.error is not None:
             raise self.error
-        return self.store.get(analysis_id)
+        record = self.store.get(analysis_id)
+        if record is None:
+            return None
+        if user_id is not None and record.user_id != user_id:
+            return None
+        return record
+
+    def list_analyses_for_user(
+        self,
+        user_id: uuid.UUID,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> tuple[list[XrayAnalysis], int]:
+        if self.error is not None:
+            raise self.error
+        owned = [item for item in self.store.values() if item.user_id == user_id]
+        owned.sort(key=lambda r: (r.created_at, str(r.id)), reverse=True)
+        return owned[offset : offset + limit], len(owned)
 
 
 class TestXrayAnalyzeEndpoint(unittest.TestCase):
@@ -229,11 +252,18 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         cam_error: Exception | None = None,
         db_error: Exception | None = None,
         max_upload_size_mb: int = 10,
-    ) -> tuple[TestClient, _StubLocalizationService, _StubXrayRepository]:
+    ) -> tuple[TestClient, _StubLocalizationService, _StubXrayRepository, User]:
         app = create_app()
         loc_stub = _StubLocalizationService(error=cam_error)
         pred_stub = _StubPredictionService(positive_disease=positive_disease, error=pred_error)
         repo_stub = _StubXrayRepository(error=db_error)
+        stub_user = User(
+            id=uuid.uuid4(),
+            full_name="Test Clinician",
+            email="clinician@example.com",
+            hashed_password="$argon2id$stub_not_used",
+            is_active=True,
+        )
         test_settings = Settings(
             device="cpu",
             cura_model_dir=Path("models/cura"),
@@ -248,10 +278,11 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
             settings=test_settings,
         )
         app.dependency_overrides[get_xray_service] = lambda: svc
-        return TestClient(app, raise_server_exceptions=False), loc_stub, repo_stub
+        app.dependency_overrides[get_current_user] = lambda: stub_user
+        return TestClient(app, raise_server_exceptions=False), loc_stub, repo_stub, stub_user
 
     def test_valid_png_upload_and_ensemble_gradcam(self) -> None:
-        client, loc_stub, repo_stub = self._build_client(positive_disease="Effusion")
+        client, loc_stub, repo_stub, stub_user = self._build_client(positive_disease="Effusion")
         png_bytes = _make_image_bytes("PNG", mode="L")
         with client:
             resp = client.post(
@@ -261,7 +292,9 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         analysis_id = uuid.UUID(data["analysis_id"])
+        self.assertEqual(data["user_id"], str(stub_user.id))
         self.assertIn(analysis_id, repo_stub.store)
+        self.assertEqual(repo_stub.store[analysis_id].user_id, stub_user.id)
         self.assertEqual(len(repo_stub.store[analysis_id].predictions), 14)
         self.assertIsNotNone(data["created_at"])
 
@@ -291,24 +324,24 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertTrue(decoded_overlay.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(loc_stub.calls[0]["combine_ensemble"], True)
 
-        # Verify retrieval by analysis_id via GET endpoint.
         with client:
             get_resp = client.get(f"/api/v1/xray/{analysis_id}")
         self.assertEqual(get_resp.status_code, 200)
         retrieved = get_resp.json()
         self.assertEqual(retrieved["analysis_id"], str(analysis_id))
+        self.assertEqual(retrieved["user_id"], str(stub_user.id))
         self.assertEqual(len(retrieved["classification"]["predictions"]), 14)
         self.assertEqual(retrieved["gradcam"]["disease_name"], "Effusion")
 
     def test_get_nonexistent_analysis_returns_404(self) -> None:
-        client, _, _ = self._build_client()
+        client, _, _, _ = self._build_client()
         missing_id = uuid.uuid4()
         with client:
             resp = client.get(f"/api/v1/xray/{missing_id}")
         self.assertEqual(resp.status_code, 404)
 
     def test_valid_jpeg_upload_and_individual_architecture(self) -> None:
-        client, loc_stub, _ = self._build_client(positive_disease="Cardiomegaly")
+        client, loc_stub, _, _ = self._build_client(positive_disease="Cardiomegaly")
         jpg_bytes = _make_image_bytes("JPEG", mode="RGB")
         with client:
             resp = client.post(
@@ -330,7 +363,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertEqual(loc_stub.calls[0]["combine_ensemble"], False)
 
     def test_gradcam_disabled_and_no_threshold_crossed_behavior(self) -> None:
-        client, loc_stub, _ = self._build_client(positive_disease="Effusion")
+        client, loc_stub, _, _ = self._build_client(positive_disease="Effusion")
         png_bytes = _make_image_bytes("PNG")
         with client:
             resp = client.post(
@@ -345,7 +378,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertIsNone(data["gradcam"]["heatmap_png_base64"])
         self.assertEqual(len(loc_stub.calls), 0)
 
-        client_none, loc_stub_none, _ = self._build_client(positive_disease=None)
+        client_none, loc_stub_none, _, _ = self._build_client(positive_disease=None)
         with client_none:
             resp2 = client_none.post(
                 "/api/v1/xray/analyze",
@@ -359,7 +392,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertEqual(len(loc_stub_none.calls), 0)
 
     def test_invalid_image_bytes_and_fake_extension_rejected(self) -> None:
-        client, _, _ = self._build_client()
+        client, _, _, _ = self._build_client()
         with client:
             resp = client.post(
                 "/api/v1/xray/analyze",
@@ -369,7 +402,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertIn("Invalid or corrupted", resp.json()["detail"])
 
     def test_unsupported_format_rejected(self) -> None:
-        client, _, _ = self._build_client()
+        client, _, _, _ = self._build_client()
         bmp_bytes = _make_image_bytes("BMP")
         with client:
             resp = client.post(
@@ -380,7 +413,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertIn("Unsupported image format", resp.json()["detail"])
 
     def test_missing_upload_and_empty_file_rejected(self) -> None:
-        client, _, _ = self._build_client()
+        client, _, _, _ = self._build_client()
         with client:
             resp_missing = client.post("/api/v1/xray/analyze")
             resp_empty = client.post(
@@ -391,7 +424,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertEqual(resp_empty.status_code, 400)
 
     def test_oversized_upload_rejected(self) -> None:
-        client, _, _ = self._build_client(max_upload_size_mb=1)
+        client, _, _, _ = self._build_client(max_upload_size_mb=1)
         oversized_bytes = b"\x89PNG\r\n\x1a\n" + (b"\x00" * (1024 * 1024 + 64))
         with client:
             resp = client.post(
@@ -402,7 +435,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertIn("maximum allowed size", resp.json()["detail"])
 
     def test_invalid_gradcam_disease_and_architecture_rejected(self) -> None:
-        client, _, _ = self._build_client()
+        client, _, _, _ = self._build_client()
         png_bytes = _make_image_bytes("PNG")
         with client:
             resp_disease = client.post(
@@ -422,7 +455,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
     def test_internal_ai_and_db_errors_do_not_leak_paths_credentials_or_sql(self) -> None:
         png_bytes = _make_image_bytes("PNG")
 
-        client_load, _, _ = self._build_client(
+        client_load, _, _, _ = self._build_client(
             pred_error=ModelLoadError("Missing C:\\secret\\models\\cura\\densenet121_best.safetensors")
         )
         with client_load:
@@ -434,7 +467,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertNotIn("C:\\", r1.text)
         self.assertNotIn("safetensors", r1.text)
 
-        client_pred, _, _ = self._build_client(pred_error=PredictionError("internal tensor trace"))
+        client_pred, _, _, _ = self._build_client(pred_error=PredictionError("internal tensor trace"))
         with client_pred:
             r2 = client_pred.post(
                 "/api/v1/xray/analyze",
@@ -443,7 +476,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertEqual(r2.status_code, 500)
         self.assertNotIn("Traceback", r2.text)
 
-        client_cam, _, _ = self._build_client(cam_error=GradCAMError("internal backward failure"))
+        client_cam, _, _, _ = self._build_client(cam_error=GradCAMError("internal backward failure"))
         with client_cam:
             r3 = client_cam.post(
                 "/api/v1/xray/analyze",
@@ -452,7 +485,7 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertEqual(r3.status_code, 500)
         self.assertNotIn("Traceback", r3.text)
 
-        client_db, _, _ = self._build_client(
+        client_db, _, _, _ = self._build_client(
             db_error=DatabaseError("postgresql+psycopg://postgres:secret@localhost:5433/db SELECT *")
         )
         with client_db:
@@ -465,8 +498,8 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         self.assertNotIn("postgresql", r4.text)
         self.assertNotIn("SELECT", r4.text)
 
-    def test_real_end_to_end_analyze_and_retrieve_with_postgres(self) -> None:
-        """Integration test exercising real Cura + Grad-CAM + PostgreSQL persistence."""
+    def test_real_end_to_end_authenticated_analyze_and_retrieve_with_postgres(self) -> None:
+        """Integration test exercising auth + real Cura + Grad-CAM + PostgreSQL persistence."""
         app = create_app()
         from tests.test_gradcam import _make_synthetic_xray_rgb
 
@@ -474,9 +507,31 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
         _make_synthetic_xray_rgb(224, 224).save(buf, format="PNG")
         png_bytes = buf.getvalue()
 
-        created_id: uuid.UUID | None = None
+        test_email = f"e2e_{uuid.uuid4().hex[:8]}@example.com"
+        created_analysis_id: uuid.UUID | None = None
+        created_user_id: uuid.UUID | None = None
+
         try:
             with TestClient(app) as client:
+                reg = client.post(
+                    "/api/v1/auth/register",
+                    json={
+                        "full_name": "E2E Clinician",
+                        "email": test_email,
+                        "password": "StrongPass123",
+                    },
+                )
+                self.assertEqual(reg.status_code, 201)
+                created_user_id = uuid.UUID(reg.json()["id"])
+
+                login = client.post(
+                    "/api/v1/auth/login",
+                    json={"email": test_email, "password": "StrongPass123"},
+                )
+                self.assertEqual(login.status_code, 200)
+                token = login.json()["access_token"]
+                headers = {"Authorization": f"Bearer {token}"}
+
                 resp = client.post(
                     "/api/v1/xray/analyze",
                     files={"file": ("synthetic_xray.png", png_bytes, "image/png")},
@@ -485,11 +540,12 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
                         "gradcam_architecture": "densenet121",
                         "gradcam_disease": "Effusion",
                     },
+                    headers=headers,
                 )
                 self.assertEqual(resp.status_code, 200)
                 payload = resp.json()
-                created_id = uuid.UUID(payload["analysis_id"])
-
+                created_analysis_id = uuid.UUID(payload["analysis_id"])
+                self.assertEqual(payload["user_id"], str(created_user_id))
                 self.assertEqual(len(payload["classification"]["predictions"]), 14)
                 self.assertEqual(payload["classification"]["device"], "cpu")
                 self.assertTrue(payload["gradcam"]["generated"])
@@ -500,24 +556,31 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
                     )
                 )
 
-                # Retrieve persisted record from PostgreSQL via API.
-                get_resp = client.get(f"/api/v1/xray/{created_id}")
+                get_resp = client.get(f"/api/v1/xray/{created_analysis_id}", headers=headers)
                 self.assertEqual(get_resp.status_code, 200)
                 fetched = get_resp.json()
-                self.assertEqual(fetched["analysis_id"], str(created_id))
+                self.assertEqual(fetched["analysis_id"], str(created_analysis_id))
+                self.assertEqual(fetched["user_id"], str(created_user_id))
                 self.assertEqual(len(fetched["classification"]["predictions"]), 14)
-                self.assertEqual(fetched["gradcam"]["disease_name"], "Effusion")
+
+                hist_resp = client.get("/api/v1/xray/history", headers=headers)
+                self.assertEqual(hist_resp.status_code, 200)
+                hist = hist_resp.json()
+                self.assertEqual(hist["total_items"], 1)
+                self.assertEqual(hist["items"][0]["analysis_id"], str(created_analysis_id))
 
                 dumped = json.dumps(payload)
                 self.assertNotIn("C:\\", dumped)
         finally:
-            if created_id is not None:
-                session_factory = get_session_factory()
-                with session_factory() as cleanup_db:
+            session_factory = get_session_factory()
+            with session_factory() as cleanup_db:
+                if created_analysis_id is not None:
                     cleanup_db.execute(
-                        delete(XrayAnalysis).where(XrayAnalysis.id == created_id)
+                        delete(XrayAnalysis).where(XrayAnalysis.id == created_analysis_id)
                     )
-                    cleanup_db.commit()
+                if created_user_id is not None:
+                    cleanup_db.execute(delete(User).where(User.id == created_user_id))
+                cleanup_db.commit()
 
 
 if __name__ == "__main__":

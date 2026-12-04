@@ -12,7 +12,9 @@ from app.api.v1.api import api_router
 from app.core.config import get_settings
 from app.core.exceptions import (
     AnalysisNotFoundError,
+    AuthenticationError,
     DatabaseError,
+    DuplicateEmailError,
     FileValidationError,
     GradCAMError,
     ImagePreprocessingError,
@@ -95,6 +97,22 @@ def _register_exception_handlers(application: FastAPI) -> None:
             status_code=500,
             content={"detail": "Failed to complete chest X-ray classification."},
         )
+
+    @application.exception_handler(AuthenticationError)
+    async def handle_authentication_error(
+        request: Request, exc: AuthenticationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": str(exc)},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    @application.exception_handler(DuplicateEmailError)
+    async def handle_duplicate_email_error(
+        request: Request, exc: DuplicateEmailError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     @application.exception_handler(AnalysisNotFoundError)
     async def handle_analysis_not_found_error(
