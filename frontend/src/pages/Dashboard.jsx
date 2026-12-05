@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, History, Loader2, ScanLine } from "lucide-react";
 import EmptyState from "../components/common/EmptyState";
@@ -7,54 +7,70 @@ import MedicalDisclaimer from "../components/common/MedicalDisclaimer";
 import StatusBadge from "../components/common/StatusBadge";
 import { useAuth } from "../hooks/useAuth";
 import { extractApiError } from "../services/api";
-import { fetchSystemHealth, fetchXrayHistory } from "../services/xrayService";
+import { fetchXrayHistory } from "../services/xrayService";
 import { formatDateTime, shortenId } from "../utils/formatters";
 import "../components/dashboard/Dashboard.css";
+
+const RECENT_ACTIVITY_LIMIT = 5;
 
 export default function Dashboard() {
   const { user } = useAuth();
 
   const [historyData, setHistoryData] = useState(null);
-  const [healthData, setHealthData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const loadDashboard = useCallback(async (signal) => {
+  const activeControllerRef = useRef(null);
+
+  const loadDashboard = useCallback(async () => {
+    if (activeControllerRef.current) {
+      activeControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+
     setIsLoading(true);
     setError("");
     try {
-      const [historyRes, healthRes] = await Promise.all([
-        fetchXrayHistory({ page: 1, pageSize: 10, signal }),
-        fetchSystemHealth({ signal }).catch(() => null),
-      ]);
-      setHistoryData(historyRes);
-      if (healthRes) {
-        setHealthData(healthRes);
+      const historyRes = await fetchXrayHistory({
+        page: 1,
+        pageSize: RECENT_ACTIVITY_LIMIT,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) {
+        setHistoryData(historyRes);
       }
     } catch (err) {
-      const msg = extractApiError(err, "Unable to load recent analysis activity.");
-      if (msg) setError(msg);
+      if (!controller.signal.aborted) {
+        const msg = extractApiError(err, "Unable to load recent analysis activity.");
+        if (msg) setError(msg);
+      }
     } finally {
-      if (!signal?.aborted) {
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+      if (!controller.signal.aborted) {
         setIsLoading(false);
       }
     }
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    loadDashboard(controller.signal);
-    return () => controller.abort();
+    loadDashboard();
+    return () => {
+      if (activeControllerRef.current) {
+        activeControllerRef.current.abort();
+        activeControllerRef.current = null;
+      }
+    };
   }, [loadDashboard]);
 
   const items = historyData?.items || [];
   const totalAnalyses = historyData?.total_items ?? 0;
+  const totalPages = historyData?.total_pages ?? 0;
   const latestItem = items[0] || null;
   const recentFlaggedCount = items.filter((item) => item.any_threshold_crossed).length;
-  const recentScopeLabel =
-    totalAnalyses > items.length
-      ? `Out of latest ${items.length} analyses`
-      : `Across all ${items.length} analyses`;
+  const isPartialWindow = totalAnalyses > items.length;
 
   return (
     <>
@@ -82,7 +98,7 @@ export default function Dashboard() {
         </div>
       </section>
 
-      <ErrorBanner message={error} onRetry={() => loadDashboard()} />
+      <ErrorBanner message={error} onRetry={loadDashboard} />
 
       <section className="metrics-strip" aria-label="Account analysis summary">
         <div className="metric-cell">
@@ -91,7 +107,9 @@ export default function Dashboard() {
             {isLoading ? "—" : totalAnalyses}
           </div>
           <div className="metric-caption">
-            Persisted records for your account
+            {isLoading
+              ? "Loading account total"
+              : "Total persisted records for your account"}
           </div>
         </div>
 
@@ -110,18 +128,26 @@ export default function Dashboard() {
         </div>
 
         <div className="metric-cell">
-          <div className="metric-label">Threshold Findings (Recent)</div>
+          <div className="metric-label">
+            {isPartialWindow
+              ? `Flagged in Latest ${items.length}`
+              : "Threshold-Crossing Studies"}
+          </div>
           <div className="metric-value tabular">
-            {isLoading ? "—" : recentFlaggedCount}
+            {isLoading
+              ? "—"
+              : items.length > 0
+                ? `${recentFlaggedCount} of ${items.length}`
+                : "0"}
           </div>
           <div className="metric-caption">
             {isLoading
-              ? "Checking recent history"
-              : items.length > 0
-                ? recentScopeLabel
-                : healthData?.execution?.device
-                  ? `Inference engine: ${healthData.execution.device.toUpperCase()}`
-                  : "Awaiting first analysis"}
+              ? "Checking recent records"
+              : items.length === 0
+                ? "Awaiting first analysis"
+                : isPartialWindow
+                  ? `Recent ${items.length} of ${totalAnalyses} total (full aggregate not fetched)`
+                  : `Verified across all ${totalAnalyses} account records`}
           </div>
         </div>
       </section>
@@ -131,7 +157,11 @@ export default function Dashboard() {
           <div>
             <h2 className="section-title">Recent Activity</h2>
             <p className="section-subtitle">
-              Most recent chest X-ray analyses associated with your account
+              {isLoading
+                ? "Loading most recent chest X-ray analyses"
+                : isPartialWindow
+                  ? `Showing latest ${items.length} of ${totalAnalyses} total analyses (newest first)`
+                  : `Most recent chest X-ray analyses associated with your account (${items.length})`}
             </p>
           </div>
           <Link to="/history" className="btn btn-ghost btn-sm">
@@ -181,7 +211,7 @@ export default function Dashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {items.slice(0, 5).map((item) => (
+                  {items.map((item) => (
                     <tr key={item.analysis_id}>
                       <td style={{ fontWeight: 500 }}>
                         {item.filename || "Unnamed upload"}
@@ -215,7 +245,7 @@ export default function Dashboard() {
             </div>
 
             <div className="mobile-card-list">
-              {items.slice(0, 5).map((item) => (
+              {items.map((item) => (
                 <div key={item.analysis_id} className="mobile-record-card">
                   <div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
                     <strong style={{ fontSize: "14px" }}>

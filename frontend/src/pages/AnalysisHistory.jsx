@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ChevronLeft, ChevronRight, History, Loader2, ScanLine, Search } from "lucide-react";
 import EmptyState from "../components/common/EmptyState";
@@ -19,35 +19,59 @@ export default function AnalysisHistory() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const loadHistory = useCallback(async (targetPage, signal) => {
+  const activeControllerRef = useRef(null);
+
+  const loadHistory = useCallback(async (targetPage) => {
+    if (activeControllerRef.current) {
+      activeControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+
     setIsLoading(true);
     setError("");
     try {
       const data = await fetchXrayHistory({
         page: targetPage,
         pageSize: PAGE_SIZE,
-        signal,
+        signal: controller.signal,
       });
-      setHistoryData(data);
+      if (!controller.signal.aborted) {
+        setHistoryData(data);
+      }
     } catch (err) {
-      const msg = extractApiError(err, "Unable to load analysis history.");
-      if (msg) setError(msg);
+      if (!controller.signal.aborted) {
+        const msg = extractApiError(err, "Unable to load analysis history.");
+        if (msg) setError(msg);
+      }
     } finally {
-      if (!signal?.aborted) {
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+      if (!controller.signal.aborted) {
         setIsLoading(false);
       }
     }
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    loadHistory(page, controller.signal);
-    return () => controller.abort();
+    loadHistory(page);
+    return () => {
+      if (activeControllerRef.current) {
+        activeControllerRef.current.abort();
+        activeControllerRef.current = null;
+      }
+    };
   }, [page, loadHistory]);
 
   const items = historyData?.items || [];
+  const serverPage = historyData?.page ?? page;
+  const serverPageSize = historyData?.page_size ?? PAGE_SIZE;
   const totalItems = historyData?.total_items ?? 0;
   const totalPages = historyData?.total_pages ?? 0;
+
+  const startIndex = totalItems === 0 ? 0 : (serverPage - 1) * serverPageSize + 1;
+  const endIndex = totalItems === 0 ? 0 : Math.min(totalItems, startIndex + items.length - 1);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -59,6 +83,14 @@ export default function AnalysisHistory() {
     });
   }, [items, searchQuery]);
 
+  function handlePageChange(nextPage) {
+    if (isLoading) return;
+    if (nextPage < 1) return;
+    if (totalPages > 0 && nextPage > totalPages) return;
+    if (nextPage === page) return;
+    setPage(nextPage);
+  }
+
   return (
     <>
       <section className="panel">
@@ -66,7 +98,9 @@ export default function AnalysisHistory() {
           <div>
             <h2 className="section-title">Analysis History</h2>
             <p className="section-subtitle">
-              Chronological record of chest X-ray analyses owned by your account ({totalItems} total)
+              {totalItems === 0
+                ? "Chronological record of chest X-ray analyses owned by your account"
+                : `Showing ${startIndex}–${endIndex} of ${totalItems} analyses owned by your account (newest first)`}
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -85,8 +119,8 @@ export default function AnalysisHistory() {
                 type="search"
                 className="form-input"
                 style={{ height: "34px", paddingLeft: "32px", fontSize: "13px" }}
-                placeholder="Filter page by filename or ID..."
-                aria-label="Filter loaded history records by filename or analysis ID"
+                placeholder="Filter current page by filename or ID..."
+                aria-label="Filter current page records by filename or analysis ID"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -116,7 +150,7 @@ export default function AnalysisHistory() {
             }}
           >
             <Loader2 size={18} className="spin" />
-            <span>Loading analysis history...</span>
+            <span>Loading page {page} of analysis history...</span>
           </div>
         ) : items.length === 0 && !error ? (
           <EmptyState
@@ -134,7 +168,7 @@ export default function AnalysisHistory() {
           <EmptyState
             icon={Search}
             title="No matching records on this page"
-            description="No analyses on the current page match your filename or analysis ID filter."
+            description={`No records on page ${serverPage} match your filename or analysis ID filter.`}
             action={
               <button
                 type="button"
@@ -227,7 +261,7 @@ export default function AnalysisHistory() {
           </>
         )}
 
-        {totalPages > 1 && (
+        {totalPages > 0 && (
           <div
             style={{
               padding: "14px 24px",
@@ -240,14 +274,15 @@ export default function AnalysisHistory() {
             }}
           >
             <span className="tabular" style={{ fontSize: "13px", color: "var(--color-text-secondary)" }}>
-              Page {page} of {totalPages} ({totalItems} records)
+              Page {serverPage} of {totalPages} · {totalItems} total records
+              {searchQuery.trim() ? ` (${filteredItems.length} matching on page)` : ""}
             </span>
             <div style={{ display: "flex", gap: "8px" }}>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                disabled={page <= 1 || isLoading}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={serverPage <= 1 || isLoading}
+                onClick={() => handlePageChange(serverPage - 1)}
               >
                 <ChevronLeft size={14} />
                 Previous
@@ -255,8 +290,8 @@ export default function AnalysisHistory() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                disabled={page >= totalPages || isLoading}
-                onClick={() => setPage((p) => p + 1)}
+                disabled={serverPage >= totalPages || isLoading}
+                onClick={() => handlePageChange(serverPage + 1)}
               >
                 Next
                 <ChevronRight size={14} />
