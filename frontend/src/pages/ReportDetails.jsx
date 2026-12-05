@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import ErrorBanner from "../components/common/ErrorBanner";
+import ReportWorkspace from "../components/reports/ReportWorkspace";
 import AnalysisResultsView from "../components/xray/AnalysisResultsView";
 import { extractApiError } from "../services/api";
 import { fetchXrayAnalysisById } from "../services/xrayService";
@@ -77,5 +78,10 @@ export default function ReportDetails() {
     );
   }
 
-  return <AnalysisResultsView analysis={analysis} isPersistedRecordView />;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+      <AnalysisResultsView analysis={analysis} isPersistedRecordView />
+      <ReportWorkspace analysisId={analysis.analysis_id} autoLoadExisting />
+    </div>
+  );
 }

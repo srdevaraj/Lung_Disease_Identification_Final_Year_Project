@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import ReportWorkspace from "../components/reports/ReportWorkspace";
 import AnalysisResultsView from "../components/xray/AnalysisResultsView";
 import ImageUploadPanel from "../components/xray/ImageUploadPanel";
 import { extractApiError } from "../services/api";
@@ -130,12 +131,20 @@ export default function XrayAnalysis() {
 
   if (analysisResult) {
     return (
-      <AnalysisResultsView
-        analysis={analysisResult}
-        originalPreviewUrl={previewUrl}
-        isPersistedRecordView={false}
-        onResetAnalysis={handleResetAnalysis}
-      />
+      <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+        <AnalysisResultsView
+          analysis={analysisResult}
+          originalPreviewUrl={previewUrl}
+          isPersistedRecordView={false}
+          onResetAnalysis={handleResetAnalysis}
+        />
+        {analysisResult.analysis_id && (
+          <ReportWorkspace
+            analysisId={analysisResult.analysis_id}
+            autoLoadExisting={false}
+          />
+        )}
+      </div>
     );
   }
 
