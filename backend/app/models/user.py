@@ -12,6 +12,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 if TYPE_CHECKING:
+    from app.models.generated_report import GeneratedReport
     from app.models.xray_analysis import XrayAnalysis
 
 
@@ -52,3 +53,4 @@ class User(Base):
     )
 
     analyses: Mapped[list["XrayAnalysis"]] = relationship(back_populates="user")
+    reports: Mapped[list["GeneratedReport"]] = relationship(back_populates="user")

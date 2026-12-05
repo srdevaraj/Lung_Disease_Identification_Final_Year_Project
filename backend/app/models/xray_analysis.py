@@ -12,6 +12,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 if TYPE_CHECKING:
+    from app.models.generated_report import GeneratedReport
     from app.models.prediction import Prediction
     from app.models.user import User
 
@@ -77,4 +78,9 @@ class XrayAnalysis(Base):
         back_populates="analysis",
         cascade="all, delete-orphan",
         order_by="Prediction.id",
+    )
+    reports: Mapped[list["GeneratedReport"]] = relationship(
+        back_populates="analysis",
+        cascade="all, delete-orphan",
+        order_by="GeneratedReport.created_at.desc()",
     )

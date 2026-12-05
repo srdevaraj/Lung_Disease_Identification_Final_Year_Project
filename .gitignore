@@ -25,9 +25,11 @@ htmlcov/
 backend/models/cura/*
 backend/models/medgemma/*
 backend/models/maira/*
+backend/models/llm/*
 !backend/models/cura/.gitkeep
 !backend/models/medgemma/.gitkeep
 !backend/models/maira/.gitkeep
+!backend/models/llm/.gitkeep
 *.pt
 *.pth
 *.bin
@@ -35,6 +37,7 @@ backend/models/maira/*
 *.onnx
 *.ckpt
 *.h5
+*.gguf
 
 # Uploaded X-ray images & generated artifacts
 backend/uploads/*

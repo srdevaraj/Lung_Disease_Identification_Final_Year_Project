@@ -40,3 +40,11 @@ class AuthenticationError(Exception):
 
 class DuplicateEmailError(Exception):
     """Raised when attempting to register an already registered email address."""
+
+
+class ReportNotFoundError(Exception):
+    """Raised when a requested generated radiology report does not exist."""
+
+
+class ReportGenerationError(Exception):
+    """Raised when local report generation encounters an unrecoverable error."""

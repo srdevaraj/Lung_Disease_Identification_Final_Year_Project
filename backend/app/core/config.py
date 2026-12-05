@@ -69,6 +69,13 @@ class Settings:
     jwt_secret_key: str = ""
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
+    report_model_path: Path = BACKEND_DIR / "models" / "llm" / "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    report_model_name: str = "Qwen2.5-1.5B-Instruct (Q4_K_M)"
+    report_llm_ctx: int = 1024
+    report_llm_max_tokens: int = 240
+    report_llm_threads: int = 4
+    report_llm_temperature: float = 0.1
+    report_llm_unload_after_generation: bool = True
 
 
 def _parse_positive_int(raw_value: str | None, default: int) -> int:
@@ -78,6 +85,17 @@ def _parse_positive_int(raw_value: str | None, default: int) -> int:
     try:
         parsed = int(raw_value.strip())
         return parsed if parsed > 0 else default
+    except ValueError:
+        return default
+
+
+def _parse_non_negative_float(raw_value: str | None, default: float) -> float:
+    """Parse a non-negative float environment value with safe fallback."""
+    if raw_value is None or not raw_value.strip():
+        return default
+    try:
+        parsed = float(raw_value.strip())
+        return parsed if parsed >= 0.0 else default
     except ValueError:
         return default
 
@@ -131,6 +149,30 @@ def get_settings() -> Settings:
         or "HS256",
         access_token_expire_minutes=_parse_positive_int(
             os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES"), default=60
+        ),
+        report_model_path=_resolve_backend_path(
+            os.getenv(
+                "REPORT_LLM_MODEL_PATH",
+                "models/llm/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            )
+        ),
+        report_model_name=os.getenv(
+            "REPORT_LLM_MODEL_NAME",
+            "Qwen2.5-1.5B-Instruct (Q4_K_M)",
+        ).strip()
+        or "Qwen2.5-1.5B-Instruct (Q4_K_M)",
+        report_llm_ctx=_parse_positive_int(os.getenv("REPORT_LLM_CTX"), default=1024),
+        report_llm_max_tokens=_parse_positive_int(
+            os.getenv("REPORT_LLM_MAX_TOKENS"), default=240
+        ),
+        report_llm_threads=_parse_positive_int(
+            os.getenv("REPORT_LLM_THREADS"), default=4
+        ),
+        report_llm_temperature=_parse_non_negative_float(
+            os.getenv("REPORT_LLM_TEMPERATURE"), default=0.1
+        ),
+        report_llm_unload_after_generation=_parse_bool(
+            os.getenv("REPORT_LLM_UNLOAD_AFTER_GENERATION"), default=True
         ),
     )
 

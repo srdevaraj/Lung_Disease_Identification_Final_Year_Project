@@ -1,0 +1,488 @@
+"""Tests for local LLM report generation, grounding validation, fallback, persistence, ownership, and export."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect, text
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.core.config import get_settings  # noqa: E402
+from app.core.security import create_access_token, hash_password  # noqa: E402
+from app.db.database import get_engine, get_session_factory  # noqa: E402
+from app.db.session import get_db  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.models.generated_report import GeneratedReport  # noqa: E402
+from app.models.prediction import Prediction  # noqa: E402
+from app.models.user import User  # noqa: E402
+from app.models.xray_analysis import XrayAnalysis  # noqa: E402
+from app.repositories.report_repository import ReportRepository  # noqa: E402
+from app.repositories.xray_repository import XrayRepository  # noqa: E402
+from app.api.v1.endpoints.reports import get_report_service  # noqa: E402
+from app.services.ai.base_report_generator import NarrativeGenerationResult  # noqa: E402
+from app.services.ai.local_llm_service import LocalLLMReportService  # noqa: E402
+from app.services.report_grounding import (  # noqa: E402
+    REPORT_NON_DIAGNOSTIC_DISCLAIMER,
+    build_deterministic_report_context,
+    validate_llm_narrative,
+)
+from app.services.report_service import ReportService  # noqa: E402
+from tests.test_xray import DISEASES, THRESHOLDS  # noqa: E402
+
+
+class _FakeReportGenerator:
+    """Test double implementing BaseReportGenerator for deterministic API and fallback tests."""
+
+    def __init__(self, result: NarrativeGenerationResult) -> None:
+        self._result = result
+        self._loaded = False
+
+    def is_loaded(self) -> bool:
+        return self._loaded
+
+    def unload_model(self) -> None:
+        self._loaded = False
+
+    def generate_narrative(self, structured_context: dict[str, Any]) -> NarrativeGenerationResult:
+        return self._result
+
+
+def _make_sample_analysis(
+    user_id: uuid.UUID,
+    positive_list: list[str] | None = None,
+) -> tuple[XrayAnalysis, list[Prediction]]:
+    positives = positive_list if positive_list is not None else ["Effusion"]
+    aid = uuid.uuid4()
+    analysis = XrayAnalysis(
+        id=aid,
+        user_id=user_id,
+        original_filename="sample_cxr.png",
+        image_format="PNG",
+        image_width=224,
+        image_height=224,
+        image_size_bytes=4096,
+        analysis_status="completed",
+        model_name="Cura Chest X-ray Ensemble (DenseNet121 + DenseNet169 + ConvNeXt-Tiny)",
+        ensemble_type="simple_average",
+        architectures=["densenet121", "densenet169", "convnext_tiny"],
+        device="cpu",
+        inference_time_ms=215.4,
+        any_threshold_crossed=bool(positives),
+        positive_findings=positives,
+        summary_message=(
+            f"{len(positives)} finding(s) crossed thresholds: {', '.join(positives)}."
+            if positives
+            else "No evaluated disease crossed its configured threshold."
+        ),
+        gradcam_requested=bool(positives),
+        gradcam_generated=bool(positives),
+        gradcam_disease=positives[0] if positives else None,
+        gradcam_granularity="ensemble" if positives else None,
+        gradcam_architectures=["densenet121", "densenet169", "convnext_tiny"] if positives else [],
+        gradcam_target_layers=(
+            {
+                "densenet121": "features.denseblock4",
+                "densenet169": "features.denseblock4",
+                "convnext_tiny": "features.7",
+            }
+            if positives
+            else {}
+        ),
+        gradcam_colormap="COLORMAP_JET" if positives else None,
+        gradcam_processing_time_ms=980.0 if positives else None,
+        gradcam_reason=None if positives else "No threshold crossed.",
+    )
+    preds = [
+        Prediction(
+            disease_name=disease,
+            prediction_score=0.79 if disease in positives else 0.14,
+            threshold=THRESHOLDS[disease],
+            predicted=(disease in positives),
+            status="above_threshold" if disease in positives else "below_threshold",
+        )
+        for disease in DISEASES
+    ]
+    return analysis, preds
+
+
+class TestReportGroundingAndValidation(unittest.TestCase):
+    """Unit tests verifying deterministic context building, grounding checks, and rejection rules."""
+
+    def test_context_and_valid_grounded_narrative_pass(self) -> None:
+        analysis, preds = _make_sample_analysis(uuid.uuid4(), ["Effusion", "Cardiomegaly"])
+        analysis.predictions = preds
+        context = build_deterministic_report_context(analysis)
+
+        self.assertEqual(len(context.predictions_snapshot), 14)
+        self.assertEqual(set(context.positive_findings), {"Effusion", "Cardiomegaly"})
+        self.assertIn("NON-DIAGNOSTIC", context.disclaimer)
+        self.assertIn("Technical and Clinical Limitations", context.limitations_section)
+
+        outcome = validate_llm_narrative(
+            {
+                "findings_narrative": (
+                    "Automated screening flagged Effusion and Cardiomegaly above model thresholds, "
+                    "while the remaining evaluated categories remained below threshold."
+                ),
+                "impression_narrative": (
+                    "Preliminary non-diagnostic screening highlights Effusion and Cardiomegaly for "
+                    "qualified clinician review."
+                ),
+            },
+            context,
+        )
+        self.assertTrue(outcome.passed, msg=f"Unexpected rejection: {outcome.notes}")
+
+    def test_validation_rejects_hallucinated_finding(self) -> None:
+        analysis, preds = _make_sample_analysis(uuid.uuid4(), ["Effusion"])
+        analysis.predictions = preds
+        context = build_deterministic_report_context(analysis)
+
+        outcome = validate_llm_narrative(
+            {
+                "findings_narrative": "Automated screening indicates Effusion and Pneumonia.",
+                "impression_narrative": "Findings suggest Effusion with possible Pneumonia requiring clinician review.",
+            },
+            context,
+        )
+        self.assertFalse(outcome.passed)
+        self.assertTrue(any("Pneumonia" in note for note in outcome.notes))
+
+    def test_validation_rejects_omitted_positive_finding(self) -> None:
+        analysis, preds = _make_sample_analysis(uuid.uuid4(), ["Effusion", "Cardiomegaly"])
+        analysis.predictions = preds
+        context = build_deterministic_report_context(analysis)
+
+        outcome = validate_llm_narrative(
+            {
+                "findings_narrative": "Automated screening flagged Effusion above threshold.",
+                "impression_narrative": "Preliminary screening shows Effusion requiring clinician evaluation.",
+            },
+            context,
+        )
+        self.assertFalse(outcome.passed)
+        self.assertTrue(any("Cardiomegaly" in note for note in outcome.notes))
+
+    def test_validation_rejects_false_normal_claim(self) -> None:
+        analysis, preds = _make_sample_analysis(uuid.uuid4(), ["Effusion"])
+        analysis.predictions = preds
+        context = build_deterministic_report_context(analysis)
+
+        outcome = validate_llm_narrative(
+            {
+                "findings_narrative": "Automated screening notes Effusion, overall normal chest appearance.",
+                "impression_narrative": "No acute cardiopulmonary abnormality identified.",
+            },
+            context,
+        )
+        self.assertFalse(outcome.passed)
+
+    def test_validation_rejects_ungrounded_laterality_demographics_and_numbers(self) -> None:
+        analysis, preds = _make_sample_analysis(uuid.uuid4(), ["Effusion"])
+        analysis.predictions = preds
+        context = build_deterministic_report_context(analysis)
+
+        outcome = validate_llm_narrative(
+            {
+                "findings_narrative": "A 64-year-old male demonstrates right lower lobe Effusion at 82% compared with prior exam.",
+                "impression_narrative": "Confirmed diagnosis of Effusion; recommend CT chest.",
+            },
+            context,
+        )
+        self.assertFalse(outcome.passed)
+        self.assertGreaterEqual(len(outcome.notes), 4)
+
+    def test_validation_allows_zero_threshold_crossed_neutral_narrative(self) -> None:
+        analysis, preds = _make_sample_analysis(uuid.uuid4(), [])
+        analysis.predictions = preds
+        context = build_deterministic_report_context(analysis)
+
+        outcome = validate_llm_narrative(
+            {
+                "findings_narrative": (
+                    "None of the evaluated thoracic screening categories crossed their automated "
+                    "operating thresholds."
+                ),
+                "impression_narrative": (
+                    "Preliminary non-diagnostic screening shows no threshold crossings; clinician "
+                    "review of the radiograph remains necessary."
+                ),
+            },
+            context,
+        )
+        self.assertTrue(outcome.passed, msg=f"Unexpected rejection: {outcome.notes}")
+
+
+class TestReportEndpointsPersistenceAndFallback(unittest.TestCase):
+    """Integration tests covering PostgreSQL persistence, user ownership, fallback, and PDF/TXT export."""
+
+    def setUp(self) -> None:
+        self.engine = get_engine()
+        self.session_factory = get_session_factory()
+        self._created_analysis_ids: list[uuid.UUID] = []
+        self._created_user_ids: list[uuid.UUID] = []
+
+        with self.session_factory() as db:
+            self.user_a = User(
+                id=uuid.uuid4(),
+                full_name="Report Owner A",
+                email=f"report-a-{uuid.uuid4().hex[:10]}@example.com",
+                hashed_password=hash_password("StrongPass123!"),
+                is_active=True,
+            )
+            self.user_b = User(
+                id=uuid.uuid4(),
+                full_name="Report Other B",
+                email=f"report-b-{uuid.uuid4().hex[:10]}@example.com",
+                hashed_password=hash_password("StrongPass123!"),
+                is_active=True,
+            )
+            db.add_all([self.user_a, self.user_b])
+            db.commit()
+            self._created_user_ids.extend([self.user_a.id, self.user_b.id])
+
+            analysis, preds = _make_sample_analysis(self.user_a.id, ["Effusion"])
+            repo = XrayRepository(db)
+            repo.create_analysis(analysis, preds)
+            self.analysis_id = analysis.id
+            self._created_analysis_ids.append(self.analysis_id)
+
+        self.token_a, _, _ = create_access_token(self.user_a.id)
+        self.token_b, _, _ = create_access_token(self.user_b.id)
+
+    def tearDown(self) -> None:
+        LocalLLMReportService.unload_model()
+        with self.session_factory() as db:
+            for aid in self._created_analysis_ids:
+                row = db.get(XrayAnalysis, aid)
+                if row is not None:
+                    db.delete(row)
+            for uid in self._created_user_ids:
+                user_row = db.get(User, uid)
+                if user_row is not None:
+                    db.delete(user_row)
+            db.commit()
+
+    def test_generated_reports_table_exists_and_alembic_is_updated(self) -> None:
+        inspector = inspect(self.engine)
+        tables = set(inspector.get_table_names())
+        self.assertIn("generated_reports", tables)
+
+        with self.session_factory() as db:
+            version = db.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        self.assertEqual(version, "9c47cfed57fd")
+
+    def test_protected_generate_retrieve_export_and_ownership_isolation(self) -> None:
+        app = create_app()
+        fake_llm = _FakeReportGenerator(
+            NarrativeGenerationResult(
+                model_name="Qwen2.5-1.5B-Instruct (Q4_K_M)",
+                raw_text='{"findings_narrative":"...","impression_narrative":"..."}',
+                parsed_json={
+                    "findings_narrative": (
+                        "Automated Cura screening flagged Effusion above threshold while the other "
+                        "thirteen thoracic categories remained below threshold."
+                    ),
+                    "impression_narrative": (
+                        "Preliminary non-diagnostic draft notes threshold-crossed Effusion "
+                        "pending qualified clinician review."
+                    ),
+                },
+                generation_time_ms=120.5,
+                prompt_tokens=150,
+                completion_tokens=42,
+            )
+        )
+
+        def override_report_service() -> ReportService:
+            db = next(get_db())
+            # Managed per test via TestClient; yield style handled below.
+            raise RuntimeError("unused")
+
+        def get_test_report_service():
+            with self.session_factory() as db:
+                yield ReportService(
+                    report_repository=ReportRepository(db),
+                    xray_repository=XrayRepository(db),
+                    generator=fake_llm,
+                )
+
+        app.dependency_overrides[get_report_service] = get_test_report_service
+
+        with TestClient(app) as client:
+            # 1. Unauthenticated access rejected
+            unauth_resp = client.post(f"/api/v1/reports/generate/{self.analysis_id}")
+            self.assertEqual(unauth_resp.status_code, 401)
+
+            # 2. Other authenticated user blocked with 404 (ownership isolation)
+            other_resp = client.post(
+                f"/api/v1/reports/generate/{self.analysis_id}",
+                headers={"Authorization": f"Bearer {self.token_b}"},
+            )
+            self.assertEqual(other_resp.status_code, 404)
+
+            # 3. Owner generates report successfully
+            gen_resp = client.post(
+                f"/api/v1/reports/generate/{self.analysis_id}",
+                headers={"Authorization": f"Bearer {self.token_a}"},
+            )
+            self.assertEqual(gen_resp.status_code, 200, msg=gen_resp.text)
+            data = gen_resp.json()
+            report_id = data["report_id"]
+            self.assertEqual(data["analysis_id"], str(self.analysis_id))
+            self.assertEqual(data["report_status"], "generated")
+            self.assertEqual(data["generation_mode"], "llm_assisted")
+            self.assertTrue(data["validation_passed"])
+            self.assertEqual(len(data["predictions_snapshot"]), 14)
+            self.assertIn("NON-DIAGNOSTIC", data["disclaimer"])
+            self.assertIn("Technical and Clinical Limitations", data["limitations_section"])
+
+            # 4. Cached reuse when force_regenerate=false
+            reuse_resp = client.post(
+                f"/api/v1/reports/generate/{self.analysis_id}",
+                json={"force_regenerate": False},
+                headers={"Authorization": f"Bearer {self.token_a}"},
+            )
+            self.assertEqual(reuse_resp.status_code, 200)
+            self.assertEqual(reuse_resp.json()["report_id"], report_id)
+
+            # 5. Latest retrieval and history for owner; blocked for User B
+            latest_resp = client.get(
+                f"/api/v1/reports/analysis/{self.analysis_id}",
+                headers={"Authorization": f"Bearer {self.token_a}"},
+            )
+            self.assertEqual(latest_resp.status_code, 200)
+            self.assertEqual(latest_resp.json()["report_id"], report_id)
+
+            history_resp = client.get(
+                f"/api/v1/reports/analysis/{self.analysis_id}/history",
+                headers={"Authorization": f"Bearer {self.token_a}"},
+            )
+            self.assertEqual(history_resp.status_code, 200)
+            self.assertEqual(history_resp.json()["total_reports"], 1)
+
+            blocked_get = client.get(
+                f"/api/v1/reports/{report_id}",
+                headers={"Authorization": f"Bearer {self.token_b}"},
+            )
+            self.assertEqual(blocked_get.status_code, 404)
+
+            # 6. Export TXT and PDF
+            txt_resp = client.get(
+                f"/api/v1/reports/{report_id}/export?format=txt",
+                headers={"Authorization": f"Bearer {self.token_a}"},
+            )
+            self.assertEqual(txt_resp.status_code, 200)
+            self.assertIn("text/plain", txt_resp.headers["content-type"])
+            self.assertIn(REPORT_NON_DIAGNOSTIC_DISCLAIMER, txt_resp.text)
+
+            pdf_resp = client.get(
+                f"/api/v1/reports/{report_id}/export?format=pdf",
+                headers={"Authorization": f"Bearer {self.token_a}"},
+            )
+            self.assertEqual(pdf_resp.status_code, 200)
+            self.assertEqual(pdf_resp.headers["content-type"], "application/pdf")
+            self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+            self.assertGreater(len(pdf_resp.content), 1000)
+
+            blocked_export = client.get(
+                f"/api/v1/reports/{report_id}/export?format=pdf",
+                headers={"Authorization": f"Bearer {self.token_b}"},
+            )
+            self.assertEqual(blocked_export.status_code, 404)
+
+    def test_fallback_persists_when_llm_hallucinates(self) -> None:
+        app = create_app()
+        hallucinating_llm = _FakeReportGenerator(
+            NarrativeGenerationResult(
+                model_name="Qwen2.5-1.5B-Instruct (Q4_K_M)",
+                raw_text='{"findings_narrative":"bad","impression_narrative":"bad"}',
+                parsed_json={
+                    "findings_narrative": "Right lung Pneumothorax and Effusion seen on follow-up.",
+                    "impression_narrative": "Definitive diagnosis of Pneumothorax.",
+                },
+                generation_time_ms=80.0,
+            )
+        )
+
+        def get_fallback_service():
+            with self.session_factory() as db:
+                yield ReportService(
+                    report_repository=ReportRepository(db),
+                    xray_repository=XrayRepository(db),
+                    generator=hallucinating_llm,
+                )
+
+        app.dependency_overrides[get_report_service] = get_fallback_service
+
+        with TestClient(app) as client:
+            resp = client.post(
+                f"/api/v1/reports/generate/{self.analysis_id}",
+                headers={"Authorization": f"Bearer {self.token_a}"},
+            )
+            self.assertEqual(resp.status_code, 200, msg=resp.text)
+            payload = resp.json()
+            self.assertEqual(payload["report_status"], "fallback")
+            self.assertEqual(payload["generation_mode"], "deterministic_fallback")
+            self.assertFalse(payload["validation_passed"])
+            self.assertTrue(payload["validation_notes"])
+            self.assertIn("Effusion", payload["findings_section"])
+            self.assertNotIn("Pneumothorax", payload["findings_section"])
+            self.assertIn("NON-DIAGNOSTIC", payload["disclaimer"])
+
+        # Verify persisted row in PostgreSQL directly
+        with self.session_factory() as db:
+            saved = db.get(GeneratedReport, uuid.UUID(payload["report_id"]))
+            self.assertIsNotNone(saved)
+            assert saved is not None
+            self.assertEqual(saved.report_status, "fallback")
+
+    def test_real_cpu_llm_lazy_load_generation_and_unload(self) -> None:
+        settings = get_settings()
+        self.assertTrue(
+            settings.report_model_path.is_file(),
+            msg=f"Missing GGUF model at {settings.report_model_path}",
+        )
+        LocalLLMReportService.unload_model()
+        self.assertFalse(LocalLLMReportService.is_loaded())
+
+        # Verify explicit lazy load & unload lifecycle
+        llm_service = LocalLLMReportService(settings)
+        llm_service.load_model()
+        self.assertTrue(LocalLLMReportService.is_loaded())
+        LocalLLMReportService.unload_model()
+        self.assertFalse(LocalLLMReportService.is_loaded())
+
+        # End-to-end report generation using real Qwen2.5-1.5B-Instruct Q4_K_M on CPU
+        with self.session_factory() as db:
+            service = ReportService(
+                report_repository=ReportRepository(db),
+                xray_repository=XrayRepository(db),
+                generator=llm_service,
+            )
+            result = service.generate_report(
+                analysis_id=self.analysis_id,
+                user_id=self.user_a.id,
+            )
+
+        self.assertEqual(result.report_status, "generated")
+        self.assertEqual(result.generation_mode, "llm_assisted")
+        self.assertTrue(result.validation_passed)
+        self.assertIn("effusion", result.findings_section.lower())
+        self.assertEqual(len(result.predictions_snapshot), 14)
+        self.assertIn("NON-DIAGNOSTIC", result.disclaimer)
+        self.assertGreater(result.generation_time_ms, 0.0)
+        if settings.report_llm_unload_after_generation:
+            self.assertFalse(LocalLLMReportService.is_loaded())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

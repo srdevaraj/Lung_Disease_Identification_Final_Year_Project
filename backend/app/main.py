@@ -20,10 +20,13 @@ from app.core.exceptions import (
     ImagePreprocessingError,
     ModelLoadError,
     PredictionError,
+    ReportGenerationError,
+    ReportNotFoundError,
 )
 from app.core.logging import configure_logging, get_logger
 from app.middleware.request_logging import RequestLoggingMiddleware
 from app.schemas.health import RootInfoResponse
+from app.services.ai.local_llm_service import LocalLLMReportService
 from app.services.ai.model_loader import CuraModelLoader
 from app.services.health_service import HealthService
 
@@ -48,6 +51,7 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Shutting down %s", active_settings.app_name)
         CuraModelLoader.clear_cache()
+        LocalLLMReportService.unload_model()
 
 
 def _register_exception_handlers(application: FastAPI) -> None:
@@ -119,6 +123,22 @@ def _register_exception_handlers(application: FastAPI) -> None:
         request: Request, exc: AnalysisNotFoundError
     ) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @application.exception_handler(ReportNotFoundError)
+    async def handle_report_not_found_error(
+        request: Request, exc: ReportNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @application.exception_handler(ReportGenerationError)
+    async def handle_report_generation_error(
+        request: Request, exc: ReportGenerationError
+    ) -> JSONResponse:
+        logger.error("Report generation failure: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Failed to generate radiology draft report."},
+        )
 
     @application.exception_handler(DatabaseError)
     async def handle_database_error(request: Request, exc: DatabaseError) -> JSONResponse:
