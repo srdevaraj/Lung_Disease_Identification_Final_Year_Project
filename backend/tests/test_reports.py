@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -27,14 +29,18 @@ from app.models.xray_analysis import XrayAnalysis  # noqa: E402
 from app.repositories.report_repository import ReportRepository  # noqa: E402
 from app.repositories.xray_repository import XrayRepository  # noqa: E402
 from app.api.v1.endpoints.reports import get_report_service  # noqa: E402
+from app.schemas.report import ReportResponse  # noqa: E402
+from app.schemas.xray import DiseasePredictionSchema  # noqa: E402
 from app.services.ai.base_report_generator import NarrativeGenerationResult  # noqa: E402
 from app.services.ai.local_llm_service import LocalLLMReportService  # noqa: E402
 from app.services.report_grounding import (  # noqa: E402
     REPORT_NON_DIAGNOSTIC_DISCLAIMER,
+    REPORT_TITLE,
     build_deterministic_report_context,
     validate_llm_narrative,
 )
 from app.services.report_service import ReportService  # noqa: E402
+from app.utils.report_export import export_report_pdf  # noqa: E402
 from tests.test_xray import DISEASES, THRESHOLDS  # noqa: E402
 
 
@@ -482,6 +488,92 @@ class TestReportEndpointsPersistenceAndFallback(unittest.TestCase):
         self.assertGreater(result.generation_time_ms, 0.0)
         if settings.report_llm_unload_after_generation:
             self.assertFalse(LocalLLMReportService.is_loaded())
+
+
+class TestSinglePageA4PdfExport(unittest.TestCase):
+    """Verify A4 sizing and single-page PDF layout across standard and long-text 14-class reports."""
+
+    def _build_report_response(
+        self,
+        findings_text: str,
+        impression_text: str,
+        positives: list[str],
+    ) -> ReportResponse:
+        analysis, preds = _make_sample_analysis(uuid.uuid4(), positives)
+        analysis.predictions = preds
+        context = build_deterministic_report_context(analysis)
+        return ReportResponse(
+            report_id=uuid.uuid4(),
+            analysis_id=analysis.id,
+            user_id=analysis.user_id,
+            report_title=REPORT_TITLE,
+            report_status="generated",
+            generation_mode="llm_assisted",
+            model_name="Qwen2.5-1.5B-Instruct (Q4_K_M)",
+            clinical_context_summary=context.clinical_context_summary,
+            findings_section=findings_text,
+            impression_section=impression_text,
+            positive_findings=context.positive_findings,
+            predictions_snapshot=[
+                DiseasePredictionSchema(**item) for item in context.predictions_snapshot
+            ],
+            gradcam_summary=context.gradcam_summary,
+            limitations_section=context.limitations_section,
+            disclaimer=context.disclaimer,
+            full_report_text="Full report text",
+            validation_passed=True,
+            validation_notes=["Validated"],
+            generation_time_ms=11200.0,
+            prompt_tokens=220,
+            completion_tokens=45,
+            created_at=datetime.now(timezone.utc),
+        )
+
+    def _assert_single_a4_page(self, pdf_bytes: bytes) -> None:
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+        page_markers = re.findall(rb"/Type\s*/Page(?![sA-Za-z])", pdf_bytes)
+        self.assertEqual(
+            len(page_markers),
+            1,
+            msg=f"Expected exactly 1 PDF page, found {len(page_markers)}.",
+        )
+        # Verify A4 MediaBox dimensions (595.28 x 841.89 pt)
+        self.assertRegex(pdf_bytes, rb"/MediaBox\s*\[\s*0\s+0\s+595\.\d+\s+841\.\d+\s*\]")
+
+    def test_standard_14_class_report_fits_single_a4_page(self) -> None:
+        report = self._build_report_response(
+            findings_text=(
+                "Automated Cura screening flagged Effusion and Cardiomegaly above model thresholds, "
+                "while the remaining twelve evaluated thoracic categories remained below threshold."
+            ),
+            impression_text=(
+                "Non-diagnostic preliminary AI-assisted draft highlights Effusion and Cardiomegaly. "
+                "Qualified clinician evaluation of the diagnostic radiograph is required."
+            ),
+            positives=["Effusion", "Cardiomegaly"],
+        )
+        pdf_bytes = export_report_pdf(report)
+        self._assert_single_a4_page(pdf_bytes)
+
+    def test_long_narrative_14_class_report_fits_single_a4_page(self) -> None:
+        report = self._build_report_response(
+            findings_text=(
+                "Automated chest radiograph screening across 14 thoracic categories flagged Effusion, "
+                "Cardiomegaly, and Infiltration above their respective calibrated operating thresholds. "
+                "The remaining eleven evaluated thoracic categories remained below threshold as itemized "
+                "in the structured code-generated summary table. All threshold crossings represent "
+                "probability screening flags only rather than confirmed radiographic observations."
+            ),
+            impression_text=(
+                "Non-diagnostic preliminary AI-assisted screening impression: elevated probabilities "
+                "identified for Effusion, Cardiomegaly, and Infiltration. Independent clinical "
+                "correlation with patient history, physical examination, and qualified radiologist "
+                "interpretation is strictly required before any diagnostic conclusion."
+            ),
+            positives=["Effusion", "Cardiomegaly", "Infiltration"],
+        )
+        pdf_bytes = export_report_pdf(report)
+        self._assert_single_a4_page(pdf_bytes)
 
 
 if __name__ == "__main__":

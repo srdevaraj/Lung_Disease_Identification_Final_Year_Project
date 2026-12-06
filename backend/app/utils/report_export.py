@@ -6,7 +6,7 @@ from io import BytesIO
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import LETTER
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
@@ -29,83 +29,119 @@ def export_report_text(report: ReportResponse) -> bytes:
 
 
 def export_report_pdf(report: ReportResponse) -> bytes:
-    """Render a clean, non-diagnostic preliminary radiology draft PDF using ReportLab."""
+    """Render a compact, readable single-page A4 non-diagnostic preliminary draft PDF."""
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer,
-        pagesize=LETTER,
-        leftMargin=0.65 * inch,
-        rightMargin=0.65 * inch,
-        topMargin=0.6 * inch,
-        bottomMargin=0.6 * inch,
+        pagesize=A4,
+        leftMargin=0.42 * inch,
+        rightMargin=0.42 * inch,
+        topMargin=0.38 * inch,
+        bottomMargin=0.38 * inch,
         title=report.report_title,
-        author="Chest X-Ray GenAI System",
+        author="ChestXray GenAI",
     )
 
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
         "ReportTitle",
         parent=styles["Heading1"],
-        fontSize=15,
-        leading=19,
-        textColor=colors.HexColor("#0F172A"),
-        spaceAfter=6,
-    )
-    heading_style = ParagraphStyle(
-        "SectionHeading",
-        parent=styles["Heading2"],
-        fontSize=11,
-        leading=14,
-        textColor=colors.HexColor("#1E3A8A"),
-        spaceBefore=10,
-        spaceAfter=4,
-    )
-    body_style = ParagraphStyle(
-        "BodyTextClean",
-        parent=styles["BodyText"],
-        fontSize=9.5,
-        leading=13.5,
-        textColor=colors.HexColor("#1E293B"),
-    )
-    disclaimer_style = ParagraphStyle(
-        "DisclaimerBox",
-        parent=styles["BodyText"],
-        fontSize=8.8,
-        leading=12.5,
-        textColor=colors.HexColor("#7F1D1D"),
-        backColor=colors.HexColor("#FEF2F2"),
-        borderColor=colors.HexColor("#FCA5A5"),
-        borderWidth=0.75,
-        borderPadding=6,
+        fontSize=13,
+        leading=16,
+        textColor=colors.HexColor("#14283B"),
+        spaceAfter=2,
     )
     meta_style = ParagraphStyle(
         "MetaText",
         parent=styles["BodyText"],
-        fontSize=8.5,
-        leading=12,
+        fontSize=7.8,
+        leading=10.5,
         textColor=colors.HexColor("#475569"),
+        spaceAfter=5,
+    )
+    disclaimer_style = ParagraphStyle(
+        "DisclaimerBox",
+        parent=styles["BodyText"],
+        fontSize=7.8,
+        leading=10.2,
+        textColor=colors.HexColor("#7C4A0A"),
+        backColor=colors.HexColor("#FDF5E7"),
+        borderColor=colors.HexColor("#F0D7A8"),
+        borderWidth=0.75,
+        borderPadding=4.5,
+        spaceAfter=4,
+    )
+    heading_style = ParagraphStyle(
+        "SectionHeading",
+        parent=styles["Heading2"],
+        fontSize=9.5,
+        leading=11.5,
+        textColor=colors.HexColor("#14283B"),
+        spaceBefore=5.5,
+        spaceAfter=2,
+    )
+    body_style = ParagraphStyle(
+        "BodyTextClean",
+        parent=styles["BodyText"],
+        fontSize=8.3,
+        leading=10.8,
+        textColor=colors.HexColor("#192B3A"),
+        spaceAfter=1,
+    )
+    limitations_style = ParagraphStyle(
+        "LimitationsCompact",
+        parent=styles["BodyText"],
+        fontSize=8.0,
+        leading=10.2,
+        textColor=colors.HexColor("#334155"),
+        spaceAfter=0,
     )
 
     story = [
         Paragraph(escape(report.report_title), title_style),
         Paragraph(
-            escape(
-                f"Report ID: {report.report_id} | Analysis ID: {report.analysis_id} | "
-                f"Mode: {report.generation_mode} | Generated: {report.created_at.isoformat()}"
-            ),
+            f"Report ID: {escape(str(report.report_id))} | "
+            f"Analysis ID: {escape(str(report.analysis_id))}<br/>"
+            f"Mode: {escape(report.generation_mode)} | "
+            f"Model: {escape(report.model_name)} | "
+            f"Generated: {escape(report.created_at.isoformat())}",
             meta_style,
         ),
-        Spacer(1, 8),
         Paragraph(escape(report.disclaimer), disclaimer_style),
-        Paragraph("Automated Screening Context", heading_style),
+        Paragraph("1. Automated Screening Context", heading_style),
         Paragraph(escape(report.clinical_context_summary), body_style),
-        Paragraph("Preliminary Findings Summary", heading_style),
+        Paragraph("2. Preliminary Findings Summary", heading_style),
         Paragraph(escape(report.findings_section), body_style),
-        Paragraph("Structured Cura Predictions (Code-Generated)", heading_style),
+        Paragraph("3. Structured Cura Predictions (Code-Generated)", heading_style),
     ]
 
     table_rows = [["Thoracic Category", "Probability", "Threshold", "Status"]]
-    for item in report.predictions_snapshot:
+    table_style_commands = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#14283B")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+        ("FONTSIZE", (0, 0), (-1, 0), 8.0),
+        ("FONTSIZE", (0, 1), (-1, -1), 7.8),
+        ("LEADING", (0, 0), (-1, -1), 9.5),
+        ("ALIGN", (1, 0), (2, -1), "RIGHT"),
+        ("ALIGN", (0, 0), (0, -1), "LEFT"),
+        ("ALIGN", (3, 0), (3, -1), "LEFT"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+        (
+            "ROWBACKGROUNDS",
+            (0, 1),
+            (-1, -1),
+            [colors.white, colors.HexColor("#F8FAFC")],
+        ),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.2),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+    ]
+
+    for idx, item in enumerate(report.predictions_snapshot, start=1):
         status_label = "ABOVE THRESHOLD" if item.predicted else "Below threshold"
         table_rows.append(
             [
@@ -115,44 +151,43 @@ def export_report_pdf(report: ReportResponse) -> bytes:
                 status_label,
             ]
         )
+        if item.predicted:
+            table_style_commands.extend(
+                [
+                    ("FONTNAME", (0, idx), (-1, idx), "Helvetica-Bold"),
+                    ("TEXTCOLOR", (3, idx), (3, idx), colors.HexColor("#B36B12")),
+                ]
+            )
 
+    # Usable A4 width at 0.42 in horizontal margins is ~7.43 in (535 pt); keep 7.30 in cleanly inside bounds.
     pred_table = Table(
         table_rows,
-        colWidths=[2.15 * inch, 1.8 * inch, 1.15 * inch, 1.9 * inch],
+        colWidths=[2.25 * inch, 1.85 * inch, 1.05 * inch, 2.15 * inch],
         repeatRows=1,
     )
-    pred_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-                ("ALIGN", (1, 1), (-1, -1), "LEFT"),
-                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
-                (
-                    "ROWBACKGROUNDS",
-                    (0, 1),
-                    (-1, -1),
-                    [colors.white, colors.HexColor("#F8FAFC")],
-                ),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ]
-        )
-    )
+    pred_table.setStyle(TableStyle(table_style_commands))
+    story.append(Spacer(1, 2))
     story.append(pred_table)
 
     if report.gradcam_summary:
-        story.append(Paragraph("Grad-CAM Attention Summary", heading_style))
+        story.append(Paragraph("4. Grad-CAM Attention Summary", heading_style))
         story.append(Paragraph(escape(report.gradcam_summary), body_style))
+
+    impression_idx = "5." if report.gradcam_summary else "4."
+    limitations_idx = "6." if report.gradcam_summary else "5."
 
     story.extend(
         [
-            Paragraph("Preliminary Impression (Non-Diagnostic)", heading_style),
+            Paragraph(
+                f"{impression_idx} Preliminary Impression (Non-Diagnostic)",
+                heading_style,
+            ),
             Paragraph(escape(report.impression_section), body_style),
-            Paragraph("Technical and Clinical Limitations", heading_style),
-            Paragraph(escape(report.limitations_section), body_style),
+            Paragraph(
+                f"{limitations_idx} Technical and Clinical Limitations",
+                heading_style,
+            ),
+            Paragraph(escape(report.limitations_section), limitations_style),
         ]
     )
 

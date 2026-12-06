@@ -4,17 +4,15 @@ import {
   CheckCircle2,
   Download,
   FilePlus2,
-  FileText,
   History,
   Info,
   Loader2,
-  RefreshCw,
   ShieldAlert,
 } from "lucide-react";
 import ErrorBanner from "../common/ErrorBanner";
 import StatusBadge from "../common/StatusBadge";
 import {
-  downloadReportExport,
+  downloadReportPdf,
   extractReportError,
   fetchLatestReportForAnalysis,
   fetchReportById,
@@ -45,7 +43,7 @@ export default function ReportWorkspace({
   const [isLoadingExisting, setIsLoadingExisting] = useState(Boolean(autoLoadExisting));
   const [isGenerating, setIsGenerating] = useState(false);
   const [loadingReportId, setLoadingReportId] = useState(null);
-  const [downloadingFormat, setDownloadingFormat] = useState("");
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [downloadFeedback, setDownloadFeedback] = useState("");
   const [error, setError] = useState("");
   const [errorAction, setErrorAction] = useState("generate");
@@ -226,14 +224,14 @@ export default function ReportWorkspace({
     }
   }
 
-  async function handleDownload(format) {
-    if (!report?.report_id || downloadingFormat) return;
+  async function handleDownloadPdf() {
+    if (!report?.report_id || isDownloadingPdf) return;
     setExportError("");
     setDownloadFeedback("");
-    setDownloadingFormat(format);
+    setIsDownloadingPdf(true);
 
     try {
-      const result = await downloadReportExport(report.report_id, { format });
+      const result = await downloadReportPdf(report.report_id);
       if (isMountedRef.current) {
         setDownloadFeedback(`Downloaded ${result.filename}`);
       }
@@ -242,11 +240,11 @@ export default function ReportWorkspace({
       const msg =
         err?.isParsedReportError && err?.message
           ? err.message
-          : extractReportError(err, `Failed to export ${format.toUpperCase()} report.`);
+          : extractReportError(err, "Failed to export PDF report.");
       if (msg) setExportError(msg);
     } finally {
       if (isMountedRef.current) {
-        setDownloadingFormat("");
+        setIsDownloadingPdf(false);
       }
     }
   }
@@ -276,60 +274,37 @@ export default function ReportWorkspace({
         </div>
 
         <div className="report-header-actions">
-          {report && (
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => handleDownload("pdf")}
-                disabled={Boolean(downloadingFormat) || isGenerating}
-                aria-busy={downloadingFormat === "pdf"}
-              >
-                {downloadingFormat === "pdf" ? (
-                  <Loader2 size={14} className="spin" />
-                ) : (
-                  <Download size={14} />
-                )}
-                Download PDF
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => handleDownload("txt")}
-                disabled={Boolean(downloadingFormat) || isGenerating}
-                aria-busy={downloadingFormat === "txt"}
-              >
-                {downloadingFormat === "txt" ? (
-                  <Loader2 size={14} className="spin" />
-                ) : (
-                  <FileText size={14} />
-                )}
-                Download TXT
-              </button>
-            </>
+          {report ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleDownloadPdf}
+              disabled={isDownloadingPdf || isGenerating}
+              aria-busy={isDownloadingPdf}
+            >
+              {isDownloadingPdf ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <Download size={14} />
+              )}
+              {isDownloadingPdf ? "Downloading PDF..." : "Download PDF"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-accent btn-sm"
+              onClick={() => handleGenerateReport(true)}
+              disabled={isGenerating || isLoadingExisting}
+              aria-busy={isGenerating}
+            >
+              {isGenerating ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <FilePlus2 size={14} />
+              )}
+              {isGenerating ? "Generating Report..." : "Generate AI-Assisted Report"}
+            </button>
           )}
-
-          <button
-            type="button"
-            className="btn btn-accent btn-sm"
-            onClick={() => handleGenerateReport(true)}
-            disabled={isGenerating || isLoadingExisting}
-            aria-busy={isGenerating}
-          >
-            {isGenerating ? (
-              <Loader2 size={14} className="spin" />
-            ) : report ? (
-              <RefreshCw size={14} />
-            ) : (
-              <FilePlus2 size={14} />
-            )}
-            {isGenerating
-              ? "Generating Report..."
-              : report
-                ? "Regenerate Draft"
-                : "Generate AI-Assisted Report"}
-          </button>
         </div>
       </div>
 

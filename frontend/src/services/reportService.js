@@ -127,18 +127,14 @@ export async function fetchReportById(reportId, { signal } = {}) {
   return response.data;
 }
 
-export async function downloadReportExport(
-  reportId,
-  { format = "pdf", signal } = {}
-) {
-  const normalizedFormat = format === "txt" ? "txt" : "pdf";
-  const fallbackFilename = `radiology-draft-${reportId}.${normalizedFormat}`;
+export async function downloadReportPdf(reportId, { signal } = {}) {
+  const fallbackFilename = `radiology-draft-${reportId}.pdf`;
 
   try {
     const response = await apiClient.get(
       `/reports/${encodeURIComponent(reportId)}/export`,
       {
-        params: { format: normalizedFormat },
+        params: { format: "pdf" },
         responseType: "blob",
         timeout: REPORT_EXPORT_TIMEOUT_MS,
         signal,
@@ -149,11 +145,7 @@ export async function downloadReportExport(
       response.headers?.["content-disposition"],
       fallbackFilename
     );
-    const mimeType =
-      response.headers?.["content-type"] ||
-      (normalizedFormat === "txt"
-        ? "text/plain; charset=utf-8"
-        : "application/pdf");
+    const mimeType = response.headers?.["content-type"] || "application/pdf";
 
     const blob =
       response.data instanceof Blob
@@ -161,11 +153,11 @@ export async function downloadReportExport(
         : new Blob([response.data], { type: mimeType });
 
     triggerBrowserBlobDownload(blob, filename);
-    return { filename, format: normalizedFormat, sizeBytes: blob.size };
+    return { filename, format: "pdf", sizeBytes: blob.size };
   } catch (error) {
     const message = await parseBlobError(
       error,
-      `Unable to download ${normalizedFormat.toUpperCase()} report export.`
+      "Unable to download PDF report export."
     );
     if (message === null) {
       throw error;
