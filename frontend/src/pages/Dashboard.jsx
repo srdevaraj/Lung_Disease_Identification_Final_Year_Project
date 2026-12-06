@@ -81,8 +81,9 @@ export default function Dashboard() {
               Welcome, {user?.full_name || "Clinician"}
             </h2>
             <p className="dashboard-intro">
-              Upload frontal chest X-rays to run the 3-model Cura ensemble across 14 thoracic
-              findings and inspect Grad-CAM model attention overlays.
+              Upload frontal chest radiographs in ChestXray GenAI to run automated 14-class screening
+              (powered by the underlying Cura three-model ensemble), inspect Grad-CAM visual attention
+              overlays, and generate grounded preliminary draft reports.
             </p>
           </div>
           <div className="dashboard-actions">
@@ -188,7 +189,7 @@ export default function Dashboard() {
           <EmptyState
             icon={ScanLine}
             title="No chest X-ray analyses recorded yet"
-            description="Upload a PNG or JPEG chest radiograph to generate 14-class Cura probabilities and Grad-CAM attention visualizations."
+            description="Upload a PNG or JPEG chest radiograph in ChestXray GenAI to run 14-class screening, inspect Grad-CAM attention overlays, and draft a preliminary report."
             action={
               <Link to="/analyze" className="btn btn-primary">
                 <ScanLine size={16} />

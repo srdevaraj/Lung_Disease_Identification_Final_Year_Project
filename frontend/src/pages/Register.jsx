@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Activity, Check, CheckCircle2, Eye, EyeOff, Loader2 } from "lucide-react";
+import { Check, CheckCircle2, Eye, EyeOff, Loader2 } from "lucide-react";
+import BrandLogo, { BRAND_DESCRIPTION, BRAND_NAME } from "../components/common/BrandLogo";
 import ErrorBanner from "../components/common/ErrorBanner";
 import { useAuth } from "../hooks/useAuth";
 import { extractApiError } from "../services/api";
@@ -10,6 +11,10 @@ import "./Auth.css";
 export default function Register() {
   const { register } = useAuth();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    document.title = `Create Account — ${BRAND_NAME}`;
+  }, []);
 
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -58,43 +63,27 @@ export default function Register() {
   return (
     <div className="auth-layout">
       <aside className="auth-aside">
-        <div className="auth-brand">
-          <div className="auth-brand-mark" aria-hidden="true">
-            <Activity size={20} />
-          </div>
-          <div>
-            <div style={{ fontSize: "16px", fontWeight: 600, color: "#ffffff" }}>
-              CuraRad AI
-            </div>
-            <div style={{ fontSize: "12px", color: "#9cb0c1" }}>
-              Chest X-Ray Decision Support Platform
-            </div>
-          </div>
-        </div>
+        <BrandLogo size="lg" theme="dark" />
 
         <div className="auth-aside-main">
           <h1 className="auth-aside-title">
-            Private, account-scoped chest radiograph analysis.
+            AI-powered chest X-ray screening, localization and draft reporting.
           </h1>
-          <p className="auth-aside-copy">
-            Create an account to associate uploaded chest X-ray analyses with your user
-            profile and maintain a chronological audit history.
-          </p>
+          <p className="auth-aside-copy">{BRAND_DESCRIPTION}</p>
           <ul className="auth-feature-list">
             <li className="auth-feature-item">
               <CheckCircle2 size={16} style={{ color: "var(--color-accent)", flexShrink: 0, marginTop: "3px" }} />
-              <span>Argon2 password hashing and bearer-token session isolation</span>
+              <span>Argon2 password hashing and user-isolated analysis history</span>
             </li>
             <li className="auth-feature-item">
               <CheckCircle2 size={16} style={{ color: "var(--color-accent)", flexShrink: 0, marginTop: "3px" }} />
-              <span>No raw uploaded image bytes stored permanently in PostgreSQL</span>
+              <span>Grounded local radiology draft reports with PDF and TXT export</span>
             </li>
           </ul>
         </div>
 
         <div className="auth-aside-footer">
-          For research and clinical decision-support only. Predictions and attention maps do
-          not constitute confirmed medical diagnoses.
+          Research &amp; decision-support only. Not a standalone diagnostic device.
         </div>
       </aside>
 
@@ -102,7 +91,7 @@ export default function Register() {
         <div className="auth-card">
           <h2 className="auth-card-title">Create account</h2>
           <p className="auth-card-subtitle">
-            Register to access the chest X-ray classification workspace.
+            Register to access the {BRAND_NAME} workspace.
           </p>
 
           <div style={{ marginTop: "16px" }}>

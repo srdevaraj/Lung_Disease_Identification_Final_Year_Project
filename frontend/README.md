@@ -1,6 +1,6 @@
-# Frontend — Chest X-Ray GenAI System
+# Frontend — ChestXray GenAI
 
-React.js + Vite frontend application for uploading chest X-rays, viewing multi-label predictions and Grad-CAM attention heatmaps, inspecting draft radiology reports, and reviewing analysis history.
+React.js + Vite frontend application for **ChestXray GenAI — AI-Powered Chest X-ray Analysis**: uploading chest X-rays, viewing 14-class classification probabilities (powered by the underlying Cura ensemble), inspecting Grad-CAM visual attention overlays, generating grounded preliminary draft radiology reports, and reviewing analysis history.
 
 ## Prerequisites
 

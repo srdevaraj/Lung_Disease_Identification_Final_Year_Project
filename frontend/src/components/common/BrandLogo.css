@@ -1,0 +1,95 @@
+.cxr-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  text-decoration: none;
+}
+
+.cxr-brand--lg {
+  gap: 12px;
+}
+
+.cxr-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 7px;
+  background-color: var(--color-accent);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.cxr-brand--light .cxr-brand-mark {
+  background-color: var(--color-primary);
+  border-color: #1d3852;
+}
+
+.cxr-brand--sm .cxr-brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+
+.cxr-brand--md .cxr-brand-mark {
+  width: 34px;
+  height: 34px;
+}
+
+.cxr-brand--lg .cxr-brand-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+}
+
+.cxr-brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cxr-brand-name {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.cxr-brand--sm .cxr-brand-name {
+  font-size: 13.5px;
+}
+
+.cxr-brand--md .cxr-brand-name {
+  font-size: 15px;
+}
+
+.cxr-brand--lg .cxr-brand-name {
+  font-size: 17px;
+}
+
+.cxr-brand--dark .cxr-brand-name {
+  color: #ffffff;
+}
+
+.cxr-brand--light .cxr-brand-name {
+  color: var(--color-primary);
+}
+
+.cxr-brand-tagline {
+  font-size: 11px;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+.cxr-brand--lg .cxr-brand-tagline {
+  font-size: 12px;
+}
+
+.cxr-brand--dark .cxr-brand-tagline {
+  color: #9cb0c1;
+}
+
+.cxr-brand--light .cxr-brand-tagline {
+  color: var(--color-text-secondary);
+}

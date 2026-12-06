@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Activity, CheckCircle2, Eye, EyeOff, Loader2 } from "lucide-react";
+import { CheckCircle2, Eye, EyeOff, Loader2 } from "lucide-react";
+import BrandLogo, { BRAND_DESCRIPTION, BRAND_NAME } from "../components/common/BrandLogo";
 import ErrorBanner from "../components/common/ErrorBanner";
 import { useAuth } from "../hooks/useAuth";
 import { extractApiError } from "../services/api";
@@ -11,6 +12,10 @@ export default function Login() {
   const { login, authNotice, clearAuthNotice } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+
+  useEffect(() => {
+    document.title = `Sign In — ${BRAND_NAME}`;
+  }, []);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -51,47 +56,31 @@ export default function Login() {
   return (
     <div className="auth-layout">
       <aside className="auth-aside">
-        <div className="auth-brand">
-          <div className="auth-brand-mark" aria-hidden="true">
-            <Activity size={20} />
-          </div>
-          <div>
-            <div style={{ fontSize: "16px", fontWeight: 600, color: "#ffffff" }}>
-              CuraRad AI
-            </div>
-            <div style={{ fontSize: "12px", color: "#9cb0c1" }}>
-              Chest X-Ray Decision Support Platform
-            </div>
-          </div>
-        </div>
+        <BrandLogo size="lg" theme="dark" />
 
         <div className="auth-aside-main">
           <h1 className="auth-aside-title">
-            Structured thoracic screening and visual explainability.
+            AI-powered chest X-ray screening, visual explanations and report drafting.
           </h1>
-          <p className="auth-aside-copy">
-            Sign in to upload chest radiographs, review 14-class Cura ensemble probabilities
-            against configured thresholds, and inspect Grad-CAM attention overlays.
-          </p>
+          <p className="auth-aside-copy">{BRAND_DESCRIPTION}</p>
           <ul className="auth-feature-list">
             <li className="auth-feature-item">
               <CheckCircle2 size={16} style={{ color: "var(--color-accent)", flexShrink: 0, marginTop: "3px" }} />
-              <span>Three-model Cura ensemble evaluation across 14 thoracic findings</span>
+              <span>14-class screening via the underlying Cura three-model ensemble</span>
             </li>
             <li className="auth-feature-item">
               <CheckCircle2 size={16} style={{ color: "var(--color-accent)", flexShrink: 0, marginTop: "3px" }} />
-              <span>Individual and averaged Grad-CAM model attention overlays</span>
+              <span>Individual and ensemble Grad-CAM visual attention overlays</span>
             </li>
             <li className="auth-feature-item">
               <CheckCircle2 size={16} style={{ color: "var(--color-accent)", flexShrink: 0, marginTop: "3px" }} />
-              <span>User-isolated analysis persistence and paginated clinical audit history</span>
+              <span>Grounded local AI draft report generation with PDF and TXT export</span>
             </li>
           </ul>
         </div>
 
         <div className="auth-aside-footer">
-          For research and clinical decision-support only. Predictions and attention maps do
-          not constitute confirmed medical diagnoses.
+          Research &amp; decision-support only. Not a standalone diagnostic device.
         </div>
       </aside>
 
@@ -99,7 +88,7 @@ export default function Login() {
         <div className="auth-card">
           <h2 className="auth-card-title">Sign in</h2>
           <p className="auth-card-subtitle">
-            Access your chest X-ray analysis workspace.
+            Access your {BRAND_NAME} workspace.
           </p>
 
           <div style={{ marginTop: "16px", display: "flex", flexDirection: "column", gap: "10px" }}>

@@ -19,44 +19,18 @@
 }
 
 .sidebar-brand {
-  height: var(--header-height);
-  padding: 0 var(--space-5);
+  min-height: var(--header-height);
+  padding: 10px var(--space-4);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.brand-lockup {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.brand-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 6px;
-  background-color: var(--color-accent);
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.mobile-topbar-brand {
+  display: none;
   flex-shrink: 0;
-}
-
-.brand-name {
-  font-size: 14.5px;
-  font-weight: 600;
-  color: #ffffff;
-  letter-spacing: -0.01em;
-  line-height: 1.2;
-}
-
-.brand-sub {
-  font-size: 11px;
-  color: #9cb0c1;
-  letter-spacing: 0.02em;
 }
 
 .sidebar-close-btn {
@@ -338,6 +312,10 @@
   }
 
   .mobile-menu-btn {
+    display: inline-flex;
+  }
+
+  .mobile-topbar-brand {
     display: inline-flex;
   }
 

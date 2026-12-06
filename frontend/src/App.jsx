@@ -18,7 +18,7 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Suspense fallback={<LoadingScreen message="Loading workspace..." />}>
+        <Suspense fallback={<LoadingScreen message="Loading ChestXray GenAI workspace..." />}>
           <Routes>
             <Route element={<PublicOnlyRoute />}>
               <Route path="/login" element={<Login />} />

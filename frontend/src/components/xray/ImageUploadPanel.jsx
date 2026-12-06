@@ -182,9 +182,9 @@ export default function ImageUploadPanel({
         <section className="panel">
           <div className="panel-header">
             <div>
-              <h2 className="section-title">Analysis Configuration</h2>
+              <h2 className="section-title">AI Pipeline Configuration</h2>
               <p className="section-subtitle">
-                Cura 14-class ensemble and Grad-CAM explainability options
+                Underlying Cura 14-class ensemble and Grad-CAM explainability options
               </p>
             </div>
           </div>

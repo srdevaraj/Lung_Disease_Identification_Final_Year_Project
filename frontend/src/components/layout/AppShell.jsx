@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  Activity,
   ChevronDown,
   History,
   LayoutDashboard,
@@ -11,14 +10,15 @@ import {
   UserCircle,
   X,
 } from "lucide-react";
+import BrandLogo, { BRAND_NAME } from "../common/BrandLogo";
 import { useAuth } from "../../hooks/useAuth";
 import "./AppShell.css";
 
 const PAGE_META = [
-  { match: "/dashboard", title: "Clinical Overview", breadcrumb: "Workspace" },
+  { match: "/dashboard", title: "Dashboard", breadcrumb: "Workspace" },
   { match: "/analyze", title: "Chest X-Ray Analysis", breadcrumb: "Workspace" },
   { match: "/history", title: "Analysis History", breadcrumb: "Workspace" },
-  { match: "/analyses/", title: "Analysis Record", breadcrumb: "Analysis History" },
+  { match: "/analyses/", title: "Analysis & Report Details", breadcrumb: "Analysis History" },
   { match: "/profile", title: "User Profile", breadcrumb: "Account" },
 ];
 
@@ -45,6 +45,10 @@ export default function AppShell() {
     setSidebarOpen(false);
     setMenuOpen(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    document.title = `${pageMeta.title} — ${BRAND_NAME}`;
+  }, [pageMeta.title]);
 
   useEffect(() => {
     function handleKeyDown(e) {
@@ -81,15 +85,7 @@ export default function AppShell() {
 
       <aside className={`sidebar ${sidebarOpen ? "open" : ""}`} aria-label="Primary navigation">
         <div className="sidebar-brand">
-          <div className="brand-lockup">
-            <div className="brand-mark" aria-hidden="true">
-              <Activity size={18} />
-            </div>
-            <div>
-              <div className="brand-name">CuraRad AI</div>
-              <div className="brand-sub">Thoracic Imaging</div>
-            </div>
-          </div>
+          <BrandLogo size="md" theme="dark" />
           <button
             type="button"
             className="sidebar-close-btn"
@@ -101,13 +97,13 @@ export default function AppShell() {
         </div>
 
         <nav className="sidebar-nav">
-          <div className="sidebar-section-label">Clinical Tools</div>
+          <div className="sidebar-section-label">Workspace</div>
           <NavLink
             to="/dashboard"
             className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
           >
             <LayoutDashboard size={17} />
-            <span>Overview</span>
+            <span>Dashboard</span>
           </NavLink>
           <NavLink
             to="/analyze"
@@ -155,6 +151,9 @@ export default function AppShell() {
             >
               <Menu size={18} />
             </button>
+            <div className="mobile-topbar-brand">
+              <BrandLogo size="sm" theme="light" showTagline={false} markOnly />
+            </div>
             <div style={{ minWidth: 0 }}>
               <div className="topbar-breadcrumb">
                 <span>{pageMeta.breadcrumb}</span>

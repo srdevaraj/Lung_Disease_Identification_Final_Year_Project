@@ -55,7 +55,7 @@ export default function ReportDetails() {
           }}
         >
           <Loader2 size={18} className="spin" />
-          <span>Loading analysis record...</span>
+          <span>Loading ChestXray GenAI analysis and report record...</span>
         </div>
       </section>
     );

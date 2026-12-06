@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Frontend client for the Multimodal Generative AI Chest X-ray Analysis System",
+  "description": "Frontend client for ChestXray GenAI — AI-Powered Chest X-ray Analysis",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

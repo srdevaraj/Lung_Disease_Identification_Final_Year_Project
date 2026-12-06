@@ -3,13 +3,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  FilePlus2,
   FileText,
   History,
   Info,
   Loader2,
   RefreshCw,
   ShieldAlert,
-  Sparkles,
 } from "lucide-react";
 import ErrorBanner from "../common/ErrorBanner";
 import StatusBadge from "../common/StatusBadge";
@@ -271,7 +271,7 @@ export default function ReportWorkspace({
             AI-Assisted Preliminary Radiology Draft Report
           </h3>
           <p className="section-subtitle">
-            Grounded draft generated strictly from persisted Cura ensemble probabilities and Grad-CAM metadata.
+            Grounded draft synthesized strictly from persisted classification probabilities and Grad-CAM metadata.
           </p>
         </div>
 
@@ -322,7 +322,7 @@ export default function ReportWorkspace({
             ) : report ? (
               <RefreshCw size={14} />
             ) : (
-              <Sparkles size={14} />
+              <FilePlus2 size={14} />
             )}
             {isGenerating
               ? "Generating Report..."
@@ -432,7 +432,7 @@ export default function ReportWorkspace({
               <div className="callout callout-warning" role="status">
                 <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
                 <div>
-                  <strong>Deterministic Template Fallback Active:</strong> The local LLM narrative did not pass structural clinical grounding validation or was unavailable, so this draft was safely constructed using deterministic template rules directly from Cura outputs.
+                  <strong>Deterministic Template Fallback Active:</strong> The local LLM narrative did not pass structural clinical grounding validation or was unavailable, so this draft was safely constructed using deterministic template rules directly from underlying classification outputs.
                   {Array.isArray(report.validation_notes) && report.validation_notes.length > 0 && (
                     <ul className="report-validation-notes">
                       {report.validation_notes.map((note, idx) => (

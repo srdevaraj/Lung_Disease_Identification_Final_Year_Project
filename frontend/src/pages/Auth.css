@@ -15,23 +15,6 @@
   border-right: 1px solid #0e1e2d;
 }
 
-.auth-brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.auth-brand-mark {
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
-  background-color: var(--color-accent);
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .auth-aside-main {
   max-width: 440px;
   display: flex;

@@ -7,7 +7,7 @@ export default function ProtectedRoute() {
   const location = useLocation();
 
   if (isInitializing) {
-    return <LoadingScreen message="Verifying clinical session..." />;
+    return <LoadingScreen message="Verifying ChestXray GenAI session..." />;
   }
 
   if (!isAuthenticated) {
