@@ -54,9 +54,40 @@ class _PdfLayoutPreset:
     table_spacer_before: float
 
 
-# Ordered from largest/most spacious to compact; selection picks the largest preset
+# Ordered from largest/most generous to compact; selection picks the largest preset
 # fitting on 1 A4 page and then tunes vertical padding toward ~98% frame utilization.
 _PDF_LAYOUT_PRESETS: tuple[_PdfLayoutPreset, ...] = (
+    _PdfLayoutPreset(
+        name="generous",
+        margin_x_in=0.45,
+        margin_top_in=0.34,
+        margin_bottom_in=0.30,
+        title_size=15.4,
+        title_leading=18.8,
+        title_space_after=3.5,
+        meta_size=8.8,
+        meta_leading=11.8,
+        meta_space_after=6.5,
+        disclaimer_size=8.7,
+        disclaimer_leading=11.8,
+        disclaimer_padding=6.5,
+        disclaimer_space_after=6.0,
+        heading_size=10.8,
+        heading_leading=13.4,
+        heading_space_before=9.0,
+        heading_space_after=3.0,
+        body_size=9.4,
+        body_leading=13.0,
+        body_space_after=3.0,
+        box_padding=7.0,
+        limitations_size=8.6,
+        limitations_leading=11.6,
+        table_header_size=9.0,
+        table_body_size=8.7,
+        table_leading=11.2,
+        table_pad_y=4.2,
+        table_spacer_before=3.5,
+    ),
     _PdfLayoutPreset(
         name="spacious",
         margin_x_in=0.42,
@@ -314,25 +345,10 @@ def _render_pdf_with_preset(
         details.operating_profile_label if details is not None else unified.operating_profile_label
     )
     status_description = details.status_description if details is not None else unified.status_description
-    profile_explanation = (
-        details.operating_profile_explanation if details is not None else unified.operating_profile_explanation
-    )
-    flagged_count = details.flagged_count if details is not None else unified.flagged_count
-    evaluated_count = details.evaluated_count if details is not None else unified.evaluated_count
     flagged_items = (
         [i.model_dump() for i in details.flagged_items]
         if details is not None
         else unified.flagged_items
-    )
-    near_items = (
-        [i.model_dump() for i in details.near_threshold_items]
-        if details is not None
-        else unified.near_threshold_items
-    )
-    glossary_items = (
-        [i.model_dump() for i in details.glossary_items]
-        if details is not None
-        else unified.glossary_items
     )
 
     styles = getSampleStyleSheet()
@@ -392,49 +408,22 @@ def _render_pdf_with_preset(
         fr_bg = "#F1F5F9"
         fr_border = "#94A3B8"
 
-    fr_sub_style = ParagraphStyle(
-        f"FrSubheading_{preset.name}",
+    fr_lead_style = ParagraphStyle(
+        f"FrLead_{preset.name}",
         parent=styles["BodyText"],
         fontSize=preset.body_size,
         leading=preset.body_leading,
         textColor=colors.HexColor("#14283B"),
-        spaceBefore=max(1.5, preset.body_space_after * 1.4),
-        spaceAfter=max(0.5, preset.body_space_after * 0.4),
+        spaceAfter=max(2.0, preset.body_space_after * 0.9) if flagged_items else 0,
     )
-    fr_text_style = ParagraphStyle(
-        f"FrText_{preset.name}",
+    fr_numbered_style = ParagraphStyle(
+        f"FrNumbered_{preset.name}",
         parent=styles["BodyText"],
-        fontSize=max(6.8, preset.body_size - 0.2),
-        leading=max(8.4, preset.body_leading - 0.4),
+        fontSize=preset.body_size,
+        leading=preset.body_leading,
         textColor=colors.HexColor("#192B3A"),
-        spaceAfter=max(0.5, preset.body_space_after * 0.5),
-    )
-    fr_bullet_flagged_style = ParagraphStyle(
-        f"FrBulletFlagged_{preset.name}",
-        parent=fr_text_style,
-        leftIndent=11,
-        bulletIndent=2,
-        bulletFontName="Helvetica-Bold",
-        bulletColor=colors.HexColor("#B36B12"),
-        spaceAfter=max(0.4, preset.body_space_after * 0.4),
-    )
-    fr_bullet_near_style = ParagraphStyle(
-        f"FrBulletNear_{preset.name}",
-        parent=fr_text_style,
-        leftIndent=11,
-        bulletIndent=2,
-        bulletFontName="Helvetica-Bold",
-        bulletColor=colors.HexColor("#168C86"),
-        spaceAfter=max(0.4, preset.body_space_after * 0.4),
-    )
-    fr_bullet_neutral_style = ParagraphStyle(
-        f"FrBulletNeutral_{preset.name}",
-        parent=fr_text_style,
-        leftIndent=11,
-        bulletIndent=2,
-        bulletFontName="Helvetica-Bold",
-        bulletColor=colors.HexColor("#475569"),
-        spaceAfter=max(0.4, preset.body_space_after * 0.4),
+        leftIndent=10,
+        spaceAfter=max(1.2, preset.body_space_after * 0.45),
     )
 
     conclusion_box_style = ParagraphStyle(
@@ -561,58 +550,16 @@ def _render_pdf_with_preset(
     story.append(pred_table)
 
     fr_flowables: list = [
-        Paragraph(
-            f"<b>Classification Status:</b> <b>{escape(cls_status)}</b> — {escape(status_description)}",
-            fr_text_style,
-        ),
-        Paragraph("<b>Operating profile:</b>", fr_sub_style),
-        Paragraph(
-            f"<b>{escape(profile_label)}</b> — {escape(profile_explanation)}",
-            fr_text_style,
-        ),
-        Paragraph(
-            f"<b>Flagged above threshold ({flagged_count} of {evaluated_count}):</b>",
-            fr_sub_style,
-        ),
+        Paragraph(f"<b>{escape(status_description)}</b>", fr_lead_style),
     ]
-    if flagged_items:
-        for item in flagged_items:
+    if cls_status == "DISEASE_PREDICTED" and flagged_items:
+        for idx, item in enumerate(flagged_items, start=1):
             fr_flowables.append(
                 Paragraph(
-                    f"<b>{escape(str(item['display_name']))}</b> — "
-                    f"AI score: <b>{float(item['ai_score_pct']):.1f}%</b> | "
-                    f"Cutoff: <b>{float(item['cutoff_pct']):.0f}%</b>",
-                    fr_bullet_flagged_style,
-                    bulletText="\u2022",
+                    f"<b>{idx}.</b> {escape(str(item['display_name']))}",
+                    fr_numbered_style,
                 )
             )
-    else:
-        fr_flowables.append(Paragraph("None", fr_bullet_neutral_style, bulletText="\u2022"))
-
-    fr_flowables.append(Paragraph("<b>Near threshold (not flagged):</b>", fr_sub_style))
-    if near_items:
-        for item in near_items:
-            fr_flowables.append(
-                Paragraph(
-                    f"<b>{escape(str(item['display_name']))}</b> — "
-                    f"AI score: <b>{float(item['ai_score_pct']):.1f}%</b> | "
-                    f"Cutoff: <b>{float(item['cutoff_pct']):.0f}%</b>",
-                    fr_bullet_near_style,
-                    bulletText="\u2022",
-                )
-            )
-    else:
-        fr_flowables.append(Paragraph("None", fr_bullet_neutral_style, bulletText="\u2022"))
-
-    fr_flowables.append(Paragraph("<b>What these numbers mean:</b>", fr_sub_style))
-    for entry in glossary_items:
-        fr_flowables.append(
-            Paragraph(
-                f"<b>{escape(str(entry['term']))}:</b> {escape(str(entry['definition']))}",
-                fr_bullet_neutral_style,
-                bulletText="\u2022",
-            )
-        )
 
     final_result_card = Table(
         [[fr_flowables]],
@@ -626,8 +573,8 @@ def _render_pdf_with_preset(
                 ("LINEBEFORE", (0, 0), (0, -1), 2.5, colors.HexColor(fr_border)),
                 ("TOPPADDING", (0, 0), (-1, -1), preset.box_padding),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), preset.box_padding),
-                ("LEFTPADDING", (0, 0), (-1, -1), max(7, preset.box_padding + 3)),
-                ("RIGHTPADDING", (0, 0), (-1, -1), max(6, preset.box_padding + 2)),
+                ("LEFTPADDING", (0, 0), (-1, -1), max(8, preset.box_padding + 3)),
+                ("RIGHTPADDING", (0, 0), (-1, -1), max(7, preset.box_padding + 2)),
             ]
         )
     )
@@ -641,10 +588,7 @@ def _render_pdf_with_preset(
             Paragraph("6. Final Result", heading_style),
             final_result_card,
             Paragraph("7. Conclusion", heading_style),
-            Paragraph(
-                f"<b>Conclusion:</b> {escape(conclusion_text)}",
-                conclusion_box_style,
-            ),
+            Paragraph(escape(conclusion_text), conclusion_box_style),
             Paragraph("8. Technical and Clinical Limitations", heading_style),
             Paragraph(escape(report.limitations_section), limitations_style),
         ]
@@ -683,26 +627,31 @@ def measure_pdf_page_layout(report: ReportResponse) -> tuple[bytes, int, float]:
 
     # Smoothly expand vertical rhythm (table row padding & section spacing) toward ~98% fill
     # without shrinking text or risking a second page.
-    target_util = 0.980
+    target_util = 0.982
     frame_height = A4[1] - (chosen_preset.margin_top_in + chosen_preset.margin_bottom_in) * inch
     current_preset = chosen_preset
-    for _ in range(5):
-        if best_util >= 0.968:
+    for _ in range(8):
+        if best_util >= 0.972:
             break
         deficit_pt = max(0.0, (target_util - best_util) * frame_height)
-        if deficit_pt < 2.5:
+        if deficit_pt < 2.0:
             break
-        # 15 table rows contribute 30 top+bottom paddings, plus ~9 headings and 6 boxes/spacers
-        add_pad_y = (deficit_pt * 0.50) / 30.0
-        add_heading_before = (deficit_pt * 0.30) / 8.0
-        add_body_after = (deficit_pt * 0.20) / 6.0
+        # Distribute deficit proportionally across table row padding, section breaks, and boxes
+        add_pad_y = (deficit_pt * 0.42) / 30.0
+        add_heading_before = (deficit_pt * 0.28) / 8.0
+        add_body_after = (deficit_pt * 0.16) / 6.0
+        add_box_pad = (deficit_pt * 0.14) / 4.0
         candidate = replace(
             current_preset,
             table_pad_y=round(current_preset.table_pad_y + add_pad_y, 2),
             heading_space_before=round(current_preset.heading_space_before + add_heading_before, 2),
+            heading_space_after=round(current_preset.heading_space_after + add_body_after * 0.35, 2),
             body_space_after=round(current_preset.body_space_after + add_body_after, 2),
-            box_padding=round(current_preset.box_padding + add_body_after * 0.5, 2),
-            disclaimer_padding=round(current_preset.disclaimer_padding + add_body_after * 0.4, 2),
+            meta_space_after=round(current_preset.meta_space_after + add_body_after * 0.5, 2),
+            disclaimer_space_after=round(current_preset.disclaimer_space_after + add_body_after * 0.5, 2),
+            table_spacer_before=round(current_preset.table_spacer_before + add_body_after * 0.4, 2),
+            box_padding=round(current_preset.box_padding + add_box_pad, 2),
+            disclaimer_padding=round(current_preset.disclaimer_padding + add_box_pad * 0.7, 2),
         )
         cand_bytes, cand_count, cand_util = _render_pdf_with_preset(report, candidate)
         if cand_count == 1 and cand_util <= 0.992:
@@ -715,6 +664,7 @@ def measure_pdf_page_layout(report: ReportResponse) -> tuple[bytes, int, float]:
                 table_pad_y=round(current_preset.table_pad_y + add_pad_y * 0.45, 2),
                 heading_space_before=round(current_preset.heading_space_before + add_heading_before * 0.45, 2),
                 body_space_after=round(current_preset.body_space_after + add_body_after * 0.45, 2),
+                box_padding=round(current_preset.box_padding + add_box_pad * 0.45, 2),
             )
             half_bytes, half_count, half_util = _render_pdf_with_preset(report, half)
             if half_count == 1 and half_util <= 0.992:

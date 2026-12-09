@@ -66,13 +66,13 @@ class GlossaryExplanationItemSchema(BaseModel):
 
 
 class FinalResultDetailsSchema(BaseModel):
-    """Structured point-wise Final Result (A-E) hierarchy shared across UI and PDF."""
+    """Structured simplified Final Result hierarchy shared across UI and PDF."""
 
     classification_status: str
     status_description: str
     operating_profile: str
     operating_profile_label: str
-    operating_profile_explanation: str
+    operating_profile_explanation: str = ""
     flagged_count: int
     evaluated_count: int
     flagged_items: list[FinalResultFindingItemSchema] = Field(default_factory=list)

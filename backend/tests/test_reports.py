@@ -738,7 +738,7 @@ class TestSinglePageA4PdfExport(unittest.TestCase):
             self.assertEqual(page_count, 1, msg=f"{label} exceeded 1 page: {page_count}")
             self.assertGreaterEqual(
                 utilization,
-                0.93,
+                0.96,
                 msg=f"{label} utilization too low: {utilization:.3f}",
             )
             self.assertLessEqual(
@@ -747,22 +747,43 @@ class TestSinglePageA4PdfExport(unittest.TestCase):
                 msg=f"{label} utilization too tight: {utilization:.3f}",
             )
 
-        # Verify structured A-E Final Result hierarchy, plain-English Conclusion templates,
-        # and Validated Screening Profile high-sensitivity wording.
-        self.assertIn("Classification Status: NO_THRESHOLD_CROSSED", rep_none.final_result_summary)
-        self.assertIn("Flagged above threshold (0 of 14):", rep_none.final_result_summary)
-        self.assertIn("not the actual probability that a patient has a disease", rep_none.final_result_summary)
+        # Verify simplified Final Result & Conclusion wording across all three states
+        self.assertEqual(
+            rep_none.final_result_summary,
+            "No abnormal patterns were identified above the selected screening thresholds.",
+        )
+        self.assertNotIn("%", rep_none.final_result_summary)
         self.assertIn("This does not guarantee that the X-ray is normal", rep_none.conclusion_section)
+        self.assertIn("Professional medical review is recommended.", rep_none.conclusion_section)
 
-        self.assertIn("Classification Status: BORDERLINE", rep_bord.final_result_summary)
-        self.assertIn("Near threshold (not flagged):", rep_bord.final_result_summary)
-        self.assertIn("No confirmed diagnosis can be made from this AI result", rep_bord.conclusion_section)
+        self.assertEqual(
+            rep_bord.final_result_summary,
+            "No findings crossed the selected screening thresholds. "
+            "However, 1 finding was identified close to its threshold and requires further review.",
+        )
+        self.assertNotIn("%", rep_bord.final_result_summary)
+        self.assertNotIn("1. ", rep_bord.final_result_summary)
+        self.assertEqual(
+            rep_bord.conclusion_section,
+            "The AI system identified 1 finding close to the selected screening thresholds. "
+            "This finding requires further review by a qualified radiologist.",
+        )
 
-        self.assertIn("Classification Status: DISEASE_PREDICTED", rep_pos.final_result_summary)
-        self.assertIn("Two findings were flagged by the AI system", rep_pos.final_result_summary)
-        self.assertIn("identified two findings above the selected screening thresholds", rep_pos.conclusion_section)
+        self.assertTrue(
+            rep_pos.final_result_summary.startswith("The AI system identified 2 abnormal patterns:\n1. ")
+        )
+        self.assertIn("\n2. ", rep_pos.final_result_summary)
+        self.assertNotIn("%", rep_pos.final_result_summary)
+        self.assertIn(
+            "The AI system identified 2 abnormal patterns in the uploaded chest X-ray:",
+            rep_pos.conclusion_section,
+        )
+        self.assertIn(
+            "They are AI-generated findings and do not establish a confirmed medical diagnosis.",
+            rep_pos.conclusion_section,
+        )
 
-        # 5-flagged + 4-near Validated Screening Profile case (matches prompt Section 1-3 hierarchy)
+        # 5-flagged + 4-near Validated Screening Profile case
         a_five, p_five = _make_sample_analysis(
             uuid.uuid4(),
             ["Infiltration", "Effusion", "Atelectasis", "Cardiomegaly", "Consolidation"],
@@ -799,13 +820,32 @@ class TestSinglePageA4PdfExport(unittest.TestCase):
         a_five.predictions = p_five
         ctx_five = build_deterministic_report_context(a_five)
         self.assertEqual(ctx_five.operating_profile, "validated_screening_v1")
-        self.assertIn("Five findings were flagged by the AI system for further medical review.", ctx_five.final_result_summary)
-        self.assertIn("Flagged above threshold (5 of 14):", ctx_five.final_result_summary)
-        self.assertIn("Pleural Thickening — AI score: 40.9% | Cutoff: 42%", ctx_five.final_result_summary)
-        self.assertIn("It may also flag findings that are not actual diseases.", ctx_five.final_result_summary)
-        self.assertIn(
-            "The AI system identified five findings above the selected screening thresholds and four additional findings close to their thresholds.",
+        self.assertEqual(
+            ctx_five.final_result_summary,
+            "The AI system identified 5 abnormal patterns:\n"
+            "1. Infiltration\n"
+            "2. Effusion\n"
+            "3. Atelectasis\n"
+            "4. Cardiomegaly\n"
+            "5. Consolidation",
+        )
+        for forbidden in (
+            "%",
+            "Operating profile",
+            "AI score",
+            "Cutoff",
+            "Pleural Thickening",
+            "Edema",
+            "Nodule",
+            "Mass",
+        ):
+            self.assertNotIn(forbidden, ctx_five.final_result_summary)
+        self.assertEqual(
             ctx_five.conclusion_section,
+            "The AI system identified 5 abnormal patterns in the uploaded chest X-ray: "
+            "Infiltration, Effusion, Atelectasis, Cardiomegaly, Consolidation. "
+            "These findings require further evaluation by a qualified radiologist. "
+            "They are AI-generated findings and do not establish a confirmed medical diagnosis.",
         )
 
         from app.schemas.xray import FinalResultDetailsSchema
@@ -842,7 +882,7 @@ class TestSinglePageA4PdfExport(unittest.TestCase):
         five_bytes, five_pages, five_util = measure_pdf_page_layout(rep_five)
         self._assert_single_a4_page(five_bytes)
         self.assertEqual(five_pages, 1)
-        self.assertGreaterEqual(five_util, 0.90)
+        self.assertGreaterEqual(five_util, 0.96)
         self.assertLessEqual(five_util, 0.995)
 
 

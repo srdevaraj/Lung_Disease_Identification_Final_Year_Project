@@ -456,8 +456,8 @@ export default function ReportWorkspace({
               {/* Final Result & Conclusion (Unified with Analysis Results) */}
               {(report.final_result_details || report.final_result_summary) && (
                 <article className="report-section-card report-section-card--full">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <h4 className="report-section-heading">Final Result</h4>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "8px" }}>
+                    <h4 className="report-section-heading" style={{ margin: 0 }}>Final Result</h4>
                     <StatusBadge
                       variant={
                         report.classification_status === "DISEASE_PREDICTED"
@@ -471,16 +471,7 @@ export default function ReportWorkspace({
                     </StatusBadge>
                   </div>
                   {report.final_result_details ? (
-                    <StructuredFinalResultContent
-                      details={report.final_result_details}
-                      statusBadgeVariant={
-                        report.classification_status === "DISEASE_PREDICTED"
-                          ? "warning"
-                          : report.classification_status === "BORDERLINE"
-                            ? "accent"
-                            : "neutral"
-                      }
-                    />
+                    <StructuredFinalResultContent details={report.final_result_details} />
                   ) : (
                     <p className="report-prose">{report.final_result_summary}</p>
                   )}
@@ -489,9 +480,7 @@ export default function ReportWorkspace({
 
               {report.conclusion_section && (
                 <article className="report-section-card report-section-card--full">
-                  <h4 className="fr-subheading" style={{ marginBottom: "4px" }}>
-                    <strong>Conclusion:</strong>
-                  </h4>
+                  <h4 className="report-section-heading">Conclusion</h4>
                   <p className="report-prose">{report.conclusion_section}</p>
                 </article>
               )}

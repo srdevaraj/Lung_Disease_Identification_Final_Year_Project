@@ -31,22 +31,6 @@ from app.services.report_grounding import (
 logger = get_logger("app.services.report")
 
 
-def _extract_full_text_section(full_text: str, heading: str, next_heading: str) -> str:
-    """Extract an optional section stored inside `full_report_text` cleanly."""
-    if not full_text:
-        return ""
-    marker = f"\n{heading}\n{'-' * len(heading)}\n"
-    idx = full_text.find(marker)
-    if idx == -1:
-        return ""
-    start = idx + len(marker)
-    end_marker = f"\n\n{next_heading}\n{'-' * len(next_heading)}\n"
-    end_idx = full_text.find(end_marker, start)
-    if end_idx == -1:
-        return full_text[start:].strip()
-    return full_text[start:end_idx].strip()
-
-
 def _to_report_response(record: GeneratedReport) -> ReportResponse:
     """Map a persisted GeneratedReport ORM row into the API response schema."""
     margin = float(get_settings().near_threshold_margin)
@@ -74,12 +58,6 @@ def _to_report_response(record: GeneratedReport) -> ReportResponse:
     unified = build_final_result_and_conclusion(
         predictions_snapshot=[p.model_dump() for p in predictions],
         near_threshold_margin=margin,
-    )
-    persisted_final = _extract_full_text_section(
-        record.full_report_text or "", "FINAL RESULT", "CONCLUSION"
-    )
-    persisted_conclusion = _extract_full_text_section(
-        record.full_report_text or "", "CONCLUSION", "LIMITATIONS"
     )
     return ReportResponse(
         report_id=record.id,
@@ -112,8 +90,8 @@ def _to_report_response(record: GeneratedReport) -> ReportResponse:
         operating_profile=unified.operating_profile,
         operating_profile_label=unified.operating_profile_label,
         borderline_findings=unified.borderline_findings,
-        final_result_summary=persisted_final or unified.final_result_summary,
-        conclusion_section=persisted_conclusion or unified.conclusion_text,
+        final_result_summary=unified.final_result_summary,
+        conclusion_section=unified.conclusion_text,
         final_result_details=FinalResultDetailsSchema(
             classification_status=unified.classification_status,
             status_description=unified.status_description,
