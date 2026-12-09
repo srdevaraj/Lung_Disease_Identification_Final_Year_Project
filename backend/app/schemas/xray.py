@@ -49,6 +49,37 @@ class DiseasePredictionSchema(BaseModel):
     distance_from_threshold: Optional[float] = None
 
 
+class FinalResultFindingItemSchema(BaseModel):
+    """Single bullet item inside Final Result flagged or near-threshold subsections."""
+
+    disease_name: str
+    display_name: str
+    ai_score_pct: float
+    cutoff_pct: float
+
+
+class GlossaryExplanationItemSchema(BaseModel):
+    """Concise terminology definition inside Final Result."""
+
+    term: str
+    definition: str
+
+
+class FinalResultDetailsSchema(BaseModel):
+    """Structured point-wise Final Result (A-E) hierarchy shared across UI and PDF."""
+
+    classification_status: str
+    status_description: str
+    operating_profile: str
+    operating_profile_label: str
+    operating_profile_explanation: str
+    flagged_count: int
+    evaluated_count: int
+    flagged_items: list[FinalResultFindingItemSchema] = Field(default_factory=list)
+    near_threshold_items: list[FinalResultFindingItemSchema] = Field(default_factory=list)
+    glossary_items: list[GlossaryExplanationItemSchema] = Field(default_factory=list)
+
+
 class ClassificationResponseSchema(BaseModel):
     """14-class Cura ensemble classification result."""
 
@@ -70,6 +101,7 @@ class ClassificationResponseSchema(BaseModel):
     operating_profile_label: str = "Official Baseline Profile"
     final_result_summary: str = ""
     conclusion_text: str = ""
+    final_result_details: Optional[FinalResultDetailsSchema] = None
     disclaimer: str = NON_DIAGNOSTIC_DISCLAIMER
 
 

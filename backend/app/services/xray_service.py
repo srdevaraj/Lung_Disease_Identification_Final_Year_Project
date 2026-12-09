@@ -26,6 +26,7 @@ from app.schemas.prediction import (
 from app.schemas.xray import (
     ClassificationResponseSchema,
     DiseasePredictionSchema,
+    FinalResultDetailsSchema,
     GradCAMResponseSchema,
     ImageMetadataSchema,
     TopRankedFindingSchema,
@@ -197,6 +198,18 @@ def _to_classification_schema(
         operating_profile_label=op_label,
         final_result_summary=unified.final_result_summary,
         conclusion_text=unified.conclusion_text,
+        final_result_details=FinalResultDetailsSchema(
+            classification_status=unified.classification_status,
+            status_description=unified.status_description,
+            operating_profile=unified.operating_profile,
+            operating_profile_label=unified.operating_profile_label,
+            operating_profile_explanation=unified.operating_profile_explanation,
+            flagged_count=unified.flagged_count,
+            evaluated_count=unified.evaluated_count,
+            flagged_items=unified.flagged_items,
+            near_threshold_items=unified.near_threshold_items,
+            glossary_items=unified.glossary_items,
+        ),
         disclaimer=result.disclaimer,
     )
 
@@ -300,6 +313,18 @@ def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
             operating_profile_label=profile_label,
             final_result_summary=unified.final_result_summary,
             conclusion_text=unified.conclusion_text,
+            final_result_details=FinalResultDetailsSchema(
+                classification_status=unified.classification_status,
+                status_description=unified.status_description,
+                operating_profile=unified.operating_profile,
+                operating_profile_label=unified.operating_profile_label,
+                operating_profile_explanation=unified.operating_profile_explanation,
+                flagged_count=unified.flagged_count,
+                evaluated_count=unified.evaluated_count,
+                flagged_items=unified.flagged_items,
+                near_threshold_items=unified.near_threshold_items,
+                glossary_items=unified.glossary_items,
+            ),
             disclaimer=NON_DIAGNOSTIC_DISCLAIMER,
         ),
         gradcam=GradCAMResponseSchema(

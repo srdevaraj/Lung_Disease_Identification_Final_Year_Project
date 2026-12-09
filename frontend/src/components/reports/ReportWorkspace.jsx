@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import ErrorBanner from "../common/ErrorBanner";
 import StatusBadge from "../common/StatusBadge";
+import { StructuredFinalResultContent } from "../xray/AnalysisResultsView";
 import {
   downloadReportPdf,
   extractReportError,
@@ -453,7 +454,7 @@ export default function ReportWorkspace({
               </article>
 
               {/* Final Result & Conclusion (Unified with Analysis Results) */}
-              {report.final_result_summary && (
+              {(report.final_result_details || report.final_result_summary) && (
                 <article className="report-section-card report-section-card--full">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                     <h4 className="report-section-heading">Final Result</h4>
@@ -469,13 +470,28 @@ export default function ReportWorkspace({
                       {report.classification_status || "NO_THRESHOLD_CROSSED"}
                     </StatusBadge>
                   </div>
-                  <p className="report-prose">{report.final_result_summary}</p>
+                  {report.final_result_details ? (
+                    <StructuredFinalResultContent
+                      details={report.final_result_details}
+                      statusBadgeVariant={
+                        report.classification_status === "DISEASE_PREDICTED"
+                          ? "warning"
+                          : report.classification_status === "BORDERLINE"
+                            ? "accent"
+                            : "neutral"
+                      }
+                    />
+                  ) : (
+                    <p className="report-prose">{report.final_result_summary}</p>
+                  )}
                 </article>
               )}
 
               {report.conclusion_section && (
                 <article className="report-section-card report-section-card--full">
-                  <h4 className="report-section-heading">Conclusion</h4>
+                  <h4 className="fr-subheading" style={{ marginBottom: "4px" }}>
+                    <strong>Conclusion:</strong>
+                  </h4>
                   <p className="report-prose">{report.conclusion_section}</p>
                 </article>
               )}

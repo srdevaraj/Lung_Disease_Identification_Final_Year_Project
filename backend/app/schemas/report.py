@@ -8,7 +8,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from app.schemas.xray import DiseasePredictionSchema
+from app.schemas.xray import DiseasePredictionSchema, FinalResultDetailsSchema
 
 
 class ReportGenerateRequest(BaseModel):
@@ -61,6 +61,7 @@ class ReportResponse(BaseModel):
     borderline_findings: list[str] = Field(default_factory=list)
     final_result_summary: str = ""
     conclusion_section: str = ""
+    final_result_details: Optional[FinalResultDetailsSchema] = None
 
 
 class ReportListItemSchema(BaseModel):

@@ -16,7 +16,7 @@ from app.schemas.report import (
     ReportListItemSchema,
     ReportResponse,
 )
-from app.schemas.xray import DiseasePredictionSchema
+from app.schemas.xray import DiseasePredictionSchema, FinalResultDetailsSchema
 from app.services.ai.base_report_generator import BaseReportGenerator
 from app.services.ai.local_llm_service import LocalLLMReportService
 from app.services.report_grounding import (
@@ -114,6 +114,18 @@ def _to_report_response(record: GeneratedReport) -> ReportResponse:
         borderline_findings=unified.borderline_findings,
         final_result_summary=persisted_final or unified.final_result_summary,
         conclusion_section=persisted_conclusion or unified.conclusion_text,
+        final_result_details=FinalResultDetailsSchema(
+            classification_status=unified.classification_status,
+            status_description=unified.status_description,
+            operating_profile=unified.operating_profile,
+            operating_profile_label=unified.operating_profile_label,
+            operating_profile_explanation=unified.operating_profile_explanation,
+            flagged_count=unified.flagged_count,
+            evaluated_count=unified.evaluated_count,
+            flagged_items=unified.flagged_items,
+            near_threshold_items=unified.near_threshold_items,
+            glossary_items=unified.glossary_items,
+        ),
     )
 
 

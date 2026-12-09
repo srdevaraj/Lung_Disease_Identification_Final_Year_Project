@@ -33,7 +33,7 @@ export const OPERATING_PROFILES = [
     value: "validated_screening_v1",
     label: "Validated Screening Profile v1 (Higher Sensitivity)",
     description:
-      "Thresholds selected on patient-disjoint NIH ChestX-ray14 validation data to reduce missed abnormal scans (lower specificity).",
+      "This profile is designed to flag more potentially abnormal patterns. It may also produce additional false-positive findings, so professional medical review is important.",
   },
 ];
 

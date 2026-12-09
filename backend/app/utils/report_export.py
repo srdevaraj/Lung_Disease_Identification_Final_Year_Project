@@ -212,6 +212,37 @@ _PDF_LAYOUT_PRESETS: tuple[_PdfLayoutPreset, ...] = (
         table_pad_y=1.2,
         table_spacer_before=1.2,
     ),
+    _PdfLayoutPreset(
+        name="ultra_compact",
+        margin_x_in=0.32,
+        margin_top_in=0.20,
+        margin_bottom_in=0.18,
+        title_size=11.0,
+        title_leading=13.0,
+        title_space_after=1.0,
+        meta_size=6.9,
+        meta_leading=8.5,
+        meta_space_after=2.2,
+        disclaimer_size=6.9,
+        disclaimer_leading=8.5,
+        disclaimer_padding=3.0,
+        disclaimer_space_after=2.0,
+        heading_size=8.0,
+        heading_leading=9.4,
+        heading_space_before=2.2,
+        heading_space_after=0.8,
+        body_size=6.9,
+        body_leading=8.6,
+        body_space_after=0.6,
+        box_padding=2.8,
+        limitations_size=6.6,
+        limitations_leading=8.1,
+        table_header_size=7.0,
+        table_body_size=6.8,
+        table_leading=8.0,
+        table_pad_y=0.9,
+        table_spacer_before=1.0,
+    ),
 )
 
 
@@ -274,10 +305,35 @@ def _render_pdf_with_preset(
         operating_profile=getattr(report, "operating_profile", None) or None,
         operating_profile_label=getattr(report, "operating_profile_label", None) or None,
     )
-    final_result_text = (getattr(report, "final_result_summary", "") or "").strip() or unified.final_result_summary
+    details = getattr(report, "final_result_details", None)
     conclusion_text = (getattr(report, "conclusion_section", "") or "").strip() or unified.conclusion_text
-    cls_status = getattr(report, "classification_status", "") or unified.classification_status
-    profile_label = getattr(report, "operating_profile_label", "") or unified.operating_profile_label
+    cls_status = getattr(report, "classification_status", "") or (
+        details.classification_status if details is not None else unified.classification_status
+    )
+    profile_label = getattr(report, "operating_profile_label", "") or (
+        details.operating_profile_label if details is not None else unified.operating_profile_label
+    )
+    status_description = details.status_description if details is not None else unified.status_description
+    profile_explanation = (
+        details.operating_profile_explanation if details is not None else unified.operating_profile_explanation
+    )
+    flagged_count = details.flagged_count if details is not None else unified.flagged_count
+    evaluated_count = details.evaluated_count if details is not None else unified.evaluated_count
+    flagged_items = (
+        [i.model_dump() for i in details.flagged_items]
+        if details is not None
+        else unified.flagged_items
+    )
+    near_items = (
+        [i.model_dump() for i in details.near_threshold_items]
+        if details is not None
+        else unified.near_threshold_items
+    )
+    glossary_items = (
+        [i.model_dump() for i in details.glossary_items]
+        if details is not None
+        else unified.glossary_items
+    )
 
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
@@ -336,18 +392,51 @@ def _render_pdf_with_preset(
         fr_bg = "#F1F5F9"
         fr_border = "#94A3B8"
 
-    final_result_box_style = ParagraphStyle(
-        f"FinalResultBox_{preset.name}",
+    fr_sub_style = ParagraphStyle(
+        f"FrSubheading_{preset.name}",
         parent=styles["BodyText"],
         fontSize=preset.body_size,
         leading=preset.body_leading,
         textColor=colors.HexColor("#14283B"),
-        backColor=colors.HexColor(fr_bg),
-        borderColor=colors.HexColor(fr_border),
-        borderWidth=0.8,
-        borderPadding=preset.box_padding,
-        spaceAfter=preset.body_space_after,
+        spaceBefore=max(1.5, preset.body_space_after * 1.4),
+        spaceAfter=max(0.5, preset.body_space_after * 0.4),
     )
+    fr_text_style = ParagraphStyle(
+        f"FrText_{preset.name}",
+        parent=styles["BodyText"],
+        fontSize=max(6.8, preset.body_size - 0.2),
+        leading=max(8.4, preset.body_leading - 0.4),
+        textColor=colors.HexColor("#192B3A"),
+        spaceAfter=max(0.5, preset.body_space_after * 0.5),
+    )
+    fr_bullet_flagged_style = ParagraphStyle(
+        f"FrBulletFlagged_{preset.name}",
+        parent=fr_text_style,
+        leftIndent=11,
+        bulletIndent=2,
+        bulletFontName="Helvetica-Bold",
+        bulletColor=colors.HexColor("#B36B12"),
+        spaceAfter=max(0.4, preset.body_space_after * 0.4),
+    )
+    fr_bullet_near_style = ParagraphStyle(
+        f"FrBulletNear_{preset.name}",
+        parent=fr_text_style,
+        leftIndent=11,
+        bulletIndent=2,
+        bulletFontName="Helvetica-Bold",
+        bulletColor=colors.HexColor("#168C86"),
+        spaceAfter=max(0.4, preset.body_space_after * 0.4),
+    )
+    fr_bullet_neutral_style = ParagraphStyle(
+        f"FrBulletNeutral_{preset.name}",
+        parent=fr_text_style,
+        leftIndent=11,
+        bulletIndent=2,
+        bulletFontName="Helvetica-Bold",
+        bulletColor=colors.HexColor("#475569"),
+        spaceAfter=max(0.4, preset.body_space_after * 0.4),
+    )
+
     conclusion_box_style = ParagraphStyle(
         f"ConclusionBox_{preset.name}",
         parent=styles["BodyText"],
@@ -471,6 +560,78 @@ def _render_pdf_with_preset(
     story.append(Spacer(1, preset.table_spacer_before))
     story.append(pred_table)
 
+    fr_flowables: list = [
+        Paragraph(
+            f"<b>Classification Status:</b> <b>{escape(cls_status)}</b> — {escape(status_description)}",
+            fr_text_style,
+        ),
+        Paragraph("<b>Operating profile:</b>", fr_sub_style),
+        Paragraph(
+            f"<b>{escape(profile_label)}</b> — {escape(profile_explanation)}",
+            fr_text_style,
+        ),
+        Paragraph(
+            f"<b>Flagged above threshold ({flagged_count} of {evaluated_count}):</b>",
+            fr_sub_style,
+        ),
+    ]
+    if flagged_items:
+        for item in flagged_items:
+            fr_flowables.append(
+                Paragraph(
+                    f"<b>{escape(str(item['display_name']))}</b> — "
+                    f"AI score: <b>{float(item['ai_score_pct']):.1f}%</b> | "
+                    f"Cutoff: <b>{float(item['cutoff_pct']):.0f}%</b>",
+                    fr_bullet_flagged_style,
+                    bulletText="\u2022",
+                )
+            )
+    else:
+        fr_flowables.append(Paragraph("None", fr_bullet_neutral_style, bulletText="\u2022"))
+
+    fr_flowables.append(Paragraph("<b>Near threshold (not flagged):</b>", fr_sub_style))
+    if near_items:
+        for item in near_items:
+            fr_flowables.append(
+                Paragraph(
+                    f"<b>{escape(str(item['display_name']))}</b> — "
+                    f"AI score: <b>{float(item['ai_score_pct']):.1f}%</b> | "
+                    f"Cutoff: <b>{float(item['cutoff_pct']):.0f}%</b>",
+                    fr_bullet_near_style,
+                    bulletText="\u2022",
+                )
+            )
+    else:
+        fr_flowables.append(Paragraph("None", fr_bullet_neutral_style, bulletText="\u2022"))
+
+    fr_flowables.append(Paragraph("<b>What these numbers mean:</b>", fr_sub_style))
+    for entry in glossary_items:
+        fr_flowables.append(
+            Paragraph(
+                f"<b>{escape(str(entry['term']))}:</b> {escape(str(entry['definition']))}",
+                fr_bullet_neutral_style,
+                bulletText="\u2022",
+            )
+        )
+
+    final_result_card = Table(
+        [[fr_flowables]],
+        colWidths=[usable_width],
+    )
+    final_result_card.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(fr_bg)),
+                ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor(fr_border)),
+                ("LINEBEFORE", (0, 0), (0, -1), 2.5, colors.HexColor(fr_border)),
+                ("TOPPADDING", (0, 0), (-1, -1), preset.box_padding),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), preset.box_padding),
+                ("LEFTPADDING", (0, 0), (-1, -1), max(7, preset.box_padding + 3)),
+                ("RIGHTPADDING", (0, 0), (-1, -1), max(6, preset.box_padding + 2)),
+            ]
+        )
+    )
+
     story.extend(
         [
             Paragraph("4. Grad-CAM Attention Summary", heading_style),
@@ -478,9 +639,12 @@ def _render_pdf_with_preset(
             Paragraph("5. Preliminary Impression (Non-Diagnostic)", heading_style),
             Paragraph(escape(report.impression_section), body_style),
             Paragraph("6. Final Result", heading_style),
-            Paragraph(escape(final_result_text), final_result_box_style),
+            final_result_card,
             Paragraph("7. Conclusion", heading_style),
-            Paragraph(escape(conclusion_text), conclusion_box_style),
+            Paragraph(
+                f"<b>Conclusion:</b> {escape(conclusion_text)}",
+                conclusion_box_style,
+            ),
             Paragraph("8. Technical and Clinical Limitations", heading_style),
             Paragraph(escape(report.limitations_section), limitations_style),
         ]

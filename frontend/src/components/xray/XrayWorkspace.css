@@ -92,6 +92,150 @@
   border-color: var(--color-border-strong);
 }
 
+/* Structured Point-Wise Final Result (A-E) */
+.final-result-structured {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fr-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.fr-subsection:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.fr-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fr-status-desc {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.fr-subheading {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.fr-profile-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.fr-body-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.fr-findings-list {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fr-finding-bullet {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 11px 7px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  font-size: 13.5px;
+  position: relative;
+}
+
+.fr-finding-bullet::before {
+  content: "•";
+  position: absolute;
+  left: 6px;
+  font-weight: 700;
+}
+
+.fr-finding-bullet--flagged {
+  background-color: var(--color-warning-bg);
+  border-color: var(--color-warning-border);
+  padding-left: 18px;
+}
+
+.fr-finding-bullet--flagged::before {
+  color: var(--color-warning);
+}
+
+.fr-finding-bullet--near {
+  background-color: var(--color-accent-soft);
+  border-color: #c2e3e1;
+  padding-left: 18px;
+}
+
+.fr-finding-bullet--near::before {
+  color: var(--color-accent-hover);
+}
+
+.fr-finding-bullet--empty {
+  background-color: var(--color-surface-subtle);
+  color: var(--color-text-secondary);
+  padding-left: 18px;
+}
+
+.fr-finding-name {
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.fr-finding-metrics {
+  font-size: 12.5px;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.fr-glossary-box {
+  background-color: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.fr-glossary-list {
+  margin: 2px 0 0 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-text-primary);
+}
+
+@media (max-width: 640px) {
+  .fr-finding-bullet {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+}
+
 .file-meta-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

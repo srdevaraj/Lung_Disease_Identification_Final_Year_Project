@@ -747,6 +747,104 @@ class TestSinglePageA4PdfExport(unittest.TestCase):
                 msg=f"{label} utilization too tight: {utilization:.3f}",
             )
 
+        # Verify structured A-E Final Result hierarchy, plain-English Conclusion templates,
+        # and Validated Screening Profile high-sensitivity wording.
+        self.assertIn("Classification Status: NO_THRESHOLD_CROSSED", rep_none.final_result_summary)
+        self.assertIn("Flagged above threshold (0 of 14):", rep_none.final_result_summary)
+        self.assertIn("not the actual probability that a patient has a disease", rep_none.final_result_summary)
+        self.assertIn("This does not guarantee that the X-ray is normal", rep_none.conclusion_section)
+
+        self.assertIn("Classification Status: BORDERLINE", rep_bord.final_result_summary)
+        self.assertIn("Near threshold (not flagged):", rep_bord.final_result_summary)
+        self.assertIn("No confirmed diagnosis can be made from this AI result", rep_bord.conclusion_section)
+
+        self.assertIn("Classification Status: DISEASE_PREDICTED", rep_pos.final_result_summary)
+        self.assertIn("Two findings were flagged by the AI system", rep_pos.final_result_summary)
+        self.assertIn("identified two findings above the selected screening thresholds", rep_pos.conclusion_section)
+
+        # 5-flagged + 4-near Validated Screening Profile case (matches prompt Section 1-3 hierarchy)
+        a_five, p_five = _make_sample_analysis(
+            uuid.uuid4(),
+            ["Infiltration", "Effusion", "Atelectasis", "Cardiomegaly", "Consolidation"],
+        )
+        from app.services.ai.cura_classifier import load_operating_profile_thresholds
+        settings = get_settings()
+        _, _, scr_thresh = load_operating_profile_thresholds(
+            "validated_screening_v1",
+            THRESHOLDS,
+            DISEASES,
+            settings,
+        )
+        near_scores = {
+            "Pleural_Thickening": 0.409,
+            "Edema": 0.380,
+            "Nodule": 0.375,
+            "Mass": 0.375,
+        }
+        flagged_scores = {
+            "Infiltration": 0.570,
+            "Effusion": 0.528,
+            "Atelectasis": 0.508,
+            "Cardiomegaly": 0.432,
+            "Consolidation": 0.426,
+        }
+        for pred in p_five:
+            pred.threshold = scr_thresh[pred.disease_name]
+            if pred.disease_name in flagged_scores:
+                pred.prediction_score = flagged_scores[pred.disease_name]
+                pred.predicted = True
+            elif pred.disease_name in near_scores:
+                pred.prediction_score = near_scores[pred.disease_name]
+                pred.predicted = False
+        a_five.predictions = p_five
+        ctx_five = build_deterministic_report_context(a_five)
+        self.assertEqual(ctx_five.operating_profile, "validated_screening_v1")
+        self.assertIn("Five findings were flagged by the AI system for further medical review.", ctx_five.final_result_summary)
+        self.assertIn("Flagged above threshold (5 of 14):", ctx_five.final_result_summary)
+        self.assertIn("Pleural Thickening — AI score: 40.9% | Cutoff: 42%", ctx_five.final_result_summary)
+        self.assertIn("It may also flag findings that are not actual diseases.", ctx_five.final_result_summary)
+        self.assertIn(
+            "The AI system identified five findings above the selected screening thresholds and four additional findings close to their thresholds.",
+            ctx_five.conclusion_section,
+        )
+
+        from app.schemas.xray import FinalResultDetailsSchema
+        from app.services.report_grounding import build_final_result_and_conclusion
+        unified_five = build_final_result_and_conclusion(ctx_five.predictions_snapshot)
+        rep_five = self._build_report_response(
+            findings_text="Automated screening flagged 5 categories above screening cutoffs.",
+            impression_text="Non-diagnostic screening flags 5 categories pending clinician review.",
+            positives=["Infiltration", "Effusion", "Atelectasis", "Cardiomegaly", "Consolidation"],
+        ).model_copy(
+            update={
+                "predictions_snapshot": [DiseasePredictionSchema(**i) for i in ctx_five.predictions_snapshot],
+                "clinical_context_summary": ctx_five.clinical_context_summary,
+                "classification_status": "DISEASE_PREDICTED",
+                "operating_profile": ctx_five.operating_profile,
+                "operating_profile_label": ctx_five.operating_profile_label,
+                "borderline_findings": ctx_five.borderline_findings,
+                "final_result_summary": ctx_five.final_result_summary,
+                "conclusion_section": ctx_five.conclusion_section,
+                "final_result_details": FinalResultDetailsSchema(
+                    classification_status=unified_five.classification_status,
+                    status_description=unified_five.status_description,
+                    operating_profile=unified_five.operating_profile,
+                    operating_profile_label=unified_five.operating_profile_label,
+                    operating_profile_explanation=unified_five.operating_profile_explanation,
+                    flagged_count=unified_five.flagged_count,
+                    evaluated_count=unified_five.evaluated_count,
+                    flagged_items=unified_five.flagged_items,
+                    near_threshold_items=unified_five.near_threshold_items,
+                    glossary_items=unified_five.glossary_items,
+                ),
+            }
+        )
+        five_bytes, five_pages, five_util = measure_pdf_page_layout(rep_five)
+        self._assert_single_a4_page(five_bytes)
+        self.assertEqual(five_pages, 1)
+        self.assertGreaterEqual(five_util, 0.90)
+        self.assertLessEqual(five_util, 0.995)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
