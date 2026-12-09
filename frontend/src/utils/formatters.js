@@ -22,6 +22,41 @@ export const GRADCAM_ARCHITECTURES = [
   { value: "convnext_tiny", label: "ConvNeXt-Tiny (features.7)" },
 ];
 
+export const OPERATING_PROFILES = [
+  {
+    value: "official_baseline",
+    label: "Official Baseline Profile",
+    description:
+      "Uses the unmodified original Cura thresholds (higher specificity, baseline screening cutoff).",
+  },
+  {
+    value: "validated_screening_v1",
+    label: "Validated Screening Profile v1 (Higher Sensitivity)",
+    description:
+      "Thresholds selected on patient-disjoint NIH ChestX-ray14 validation data to reduce missed abnormal scans (lower specificity).",
+  },
+];
+
+export function formatDistancePoints(distance) {
+  if (typeof distance !== "number" || Number.isNaN(distance)) return "—";
+  const pp = distance * 100;
+  const sign = pp >= 0 ? "+" : "";
+  return `${sign}${pp.toFixed(1)} pp`;
+}
+
+export function formatPolarityStatus(status) {
+  switch (status) {
+    case "monochrome1_inverted_via_metadata":
+      return "MONOCHROME1 normalized via metadata";
+    case "monochrome2_confirmed":
+      return "MONOCHROME2 confirmed";
+    case "suspected_inverted_no_metadata":
+      return "Possible inverted polarity (unmodified)";
+    default:
+      return "Standard";
+  }
+}
+
 export function formatDiseaseLabel(name) {
   if (!name) return "";
   return name.replace(/_/g, " ");

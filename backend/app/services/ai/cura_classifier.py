@@ -2,16 +2,66 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Dict
 
 import torch
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.exceptions import PredictionError
 from app.schemas.prediction import CuraClassificationResult, DiseasePrediction
 from app.services.ai.model_loader import CuraModelBundle, get_cura_model_bundle
 from app.utils.image_processing import ImageInput, preprocess_xray_image
+
+OFFICIAL_PROFILE_ID = "official_baseline"
+OFFICIAL_PROFILE_LABEL = "Official Baseline Profile"
+SCREENING_PROFILE_ID = "validated_screening_v1"
+SCREENING_PROFILE_LABEL = "Validated Screening Profile (High Sensitivity)"
+
+
+def load_operating_profile_thresholds(
+    operating_profile: str | None,
+    official_thresholds: dict[str, float],
+    diseases: list[str],
+    settings: Settings,
+) -> tuple[str, str, dict[str, float]]:
+    """Resolve active threshold mapping without ever altering the official baseline."""
+    requested = (
+        (operating_profile or settings.default_operating_profile or OFFICIAL_PROFILE_ID)
+        .strip()
+        .lower()
+    )
+    if requested == OFFICIAL_PROFILE_ID:
+        return OFFICIAL_PROFILE_ID, OFFICIAL_PROFILE_LABEL, dict(official_thresholds)
+
+    if requested == SCREENING_PROFILE_ID:
+        profile_path = settings.cura_screening_profile_path
+        if not profile_path.is_file():
+            raise PredictionError(
+                f"Configured screening profile file was not found at '{profile_path}'."
+            )
+        try:
+            payload = json.loads(profile_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise PredictionError(f"Failed to read screening profile configuration: {exc}") from exc
+        raw_thresholds = payload.get("thresholds")
+        if not isinstance(raw_thresholds, dict):
+            raise PredictionError("Screening profile configuration is missing 'thresholds'.")
+        resolved: dict[str, float] = {}
+        for disease in diseases:
+            if disease not in raw_thresholds:
+                raise PredictionError(
+                    f"Screening profile missing threshold for disease '{disease}'."
+                )
+            resolved[disease] = float(raw_thresholds[disease])
+        label = str(payload.get("profile_name") or SCREENING_PROFILE_LABEL)
+        return SCREENING_PROFILE_ID, label, resolved
+
+    raise PredictionError(
+        f"Unsupported operating_profile '{operating_profile}'. "
+        f"Allowed: '{OFFICIAL_PROFILE_ID}', '{SCREENING_PROFILE_ID}'."
+    )
 
 
 class CuraClassifier:
@@ -42,10 +92,20 @@ class CuraClassifier:
         )
 
     def predict_with_details(
-        self, image: ImageInput
+        self,
+        image: ImageInput,
+        operating_profile: str | None = None,
     ) -> tuple[CuraClassificationResult, Dict[str, torch.Tensor]]:
         """Run ensemble inference and also return per-model probability tensors."""
+        settings = self._settings or get_settings()
         bundle = self.get_bundle()
+        profile_id, profile_label, active_thresholds = load_operating_profile_thresholds(
+            operating_profile=operating_profile,
+            official_thresholds=bundle.thresholds,
+            diseases=list(bundle.diseases),
+            settings=settings,
+        )
+        margin = max(0.0, float(settings.near_threshold_margin))
         input_tensor = self.preprocess(image)
 
         expected_shape = (1, len(bundle.diseases))
@@ -76,29 +136,60 @@ class CuraClassifier:
 
         predictions: list[DiseasePrediction] = []
         positive_findings: list[str] = []
+        borderline_candidates: list[tuple[float, str]] = []
 
         for disease, prob in zip(bundle.diseases, prob_values):
-            threshold = bundle.thresholds[disease]
-            crossed = float(prob) >= threshold
+            threshold = active_thresholds[disease]
+            prob_val = round(float(prob), 6)
+            crossed = prob_val >= threshold
+            diff = round(prob_val - threshold, 6)
+            near = (not crossed) and (0.0 < (threshold - prob_val) <= margin)
             if crossed:
                 positive_findings.append(disease)
+            elif near:
+                borderline_candidates.append((prob_val, disease))
             predictions.append(
                 DiseasePrediction(
                     disease_name=disease,
-                    probability=round(float(prob), 6),
+                    probability=prob_val,
                     threshold=threshold,
                     predicted=crossed,
                     status="above_threshold" if crossed else "below_threshold",
+                    near_threshold=near,
+                    distance_from_threshold=diff,
                 )
             )
 
+        borderline_candidates.sort(key=lambda item: item[0], reverse=True)
+        borderline_findings = [name for _, name in borderline_candidates]
+
         if positive_findings:
+            classification_status = "DISEASE_PREDICTED"
             summary_message = (
                 f"{len(positive_findings)} finding(s) crossed the configured thresholds: "
                 f"{', '.join(positive_findings)}."
             )
+        elif borderline_findings:
+            classification_status = "BORDERLINE"
+            summary_message = (
+                "No finding crossed the configured thresholds, though one or more probabilities "
+                "are close to their configured thresholds and require careful review."
+            )
         else:
+            classification_status = "NO_THRESHOLD_CROSSED"
             summary_message = "No finding crossed the configured thresholds."
+
+        top_ranked_findings = [
+            {
+                "disease_name": item.disease_name,
+                "probability": item.probability,
+                "threshold": item.threshold,
+                "distance_from_threshold": float(item.distance_from_threshold or 0.0),
+                "predicted": item.predicted,
+                "near_threshold": item.near_threshold,
+            }
+            for item in sorted(predictions, key=lambda p: p.probability, reverse=True)[:5]
+        ]
 
         result = CuraClassificationResult(
             model_name=bundle.model_name,
@@ -111,10 +202,20 @@ class CuraClassifier:
             positive_findings=positive_findings,
             any_threshold_crossed=bool(positive_findings),
             summary_message=summary_message,
+            classification_status=classification_status,
+            near_threshold_margin=margin,
+            borderline_findings=borderline_findings,
+            top_ranked_findings=top_ranked_findings,
+            operating_profile=profile_id,
+            operating_profile_label=profile_label,
         )
         return result, per_model_probs
 
-    def predict(self, image: ImageInput) -> CuraClassificationResult:
+    def predict(
+        self,
+        image: ImageInput,
+        operating_profile: str | None = None,
+    ) -> CuraClassificationResult:
         """Run end-to-end preprocessing and Cura ensemble classification on CPU."""
-        result, _ = self.predict_with_details(image)
+        result, _ = self.predict_with_details(image, operating_profile=operating_profile)
         return result

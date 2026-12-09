@@ -1,0 +1,51 @@
+{
+  "source_dataset": "BahaaEldin0/NIH-Chest-Xray-14",
+  "valid_split_summary": {
+    "total_images": 200,
+    "unique_patients": 197,
+    "normal_images": 70,
+    "abnormal_images": 130,
+    "label_counts": {
+      "Atelectasis": 27,
+      "Cardiomegaly": 6,
+      "Consolidation": 13,
+      "Edema": 5,
+      "Effusion": 39,
+      "Emphysema": 6,
+      "Fibrosis": 2,
+      "Hernia": 1,
+      "Infiltration": 50,
+      "Mass": 11,
+      "No Finding": 70,
+      "Nodule": 16,
+      "Pleural_Thickening": 6,
+      "Pneumonia": 2,
+      "Pneumothorax": 14
+    }
+  },
+  "test_split_summary": {
+    "total_images": 200,
+    "unique_patients": 198,
+    "normal_images": 70,
+    "abnormal_images": 130,
+    "label_counts": {
+      "Atelectasis": 23,
+      "Cardiomegaly": 4,
+      "Consolidation": 14,
+      "Edema": 10,
+      "Effusion": 29,
+      "Emphysema": 6,
+      "Fibrosis": 5,
+      "Hernia": 1,
+      "Infiltration": 52,
+      "Mass": 12,
+      "No Finding": 70,
+      "Nodule": 23,
+      "Pleural_Thickening": 5,
+      "Pneumonia": 5,
+      "Pneumothorax": 7
+    }
+  },
+  "patient_overlap_count": 0,
+  "test_offsets_min": 400
+}

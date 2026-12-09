@@ -292,6 +292,127 @@ class TestCuraPipeline(unittest.TestCase):
         self.assertEqual(len(service_result.predictions), 14)
         self.assertEqual(service_result.device, "cpu")
 
+    def test_16bit_png_and_high_bit_depth_scaling_preserve_intensity(self) -> None:
+        from io import BytesIO
+        from app.utils.image_processing import inspect_and_prepare_image, load_rgb_image
+
+        # 16-bit gradient ramp across [0, 16384, 32768, 49152, 65535]
+        row = np.repeat(np.array([0, 16384, 32768, 49152, 65535], dtype=np.uint16), 32)
+        arr16 = np.tile(row, (160, 1))
+        img16 = Image.fromarray(arr16)
+        buf = BytesIO()
+        img16.save(buf, format="PNG")
+        prepared = inspect_and_prepare_image(buf.getvalue())
+
+        self.assertEqual(prepared.original_mode, "I;16")
+        self.assertEqual(prepared.bit_depth, 16)
+        rgb_arr = np.asarray(prepared.rgb_image, dtype=np.uint8)
+        sampled = rgb_arr[80, [16, 48, 80, 112, 144], 0].tolist()
+        self.assertEqual(sampled[0], 0)
+        self.assertLess(sampled[1], sampled[2])
+        self.assertLess(sampled[2], sampled[3])
+        self.assertEqual(sampled[4], 255)
+
+        # Deterministic scaling must NOT amplify narrow [10000, 10020] noise to [0, 255]
+        low_noise = np.full((128, 128), 10000, dtype=np.uint16)
+        low_noise[:, 64:] = 10020
+        noise_info = inspect_and_prepare_image(Image.fromarray(low_noise))
+        noise_arr = np.asarray(noise_info.rgb_image, dtype=np.uint8)
+        self.assertLess(int(noise_arr.max()) - int(noise_arr.min()), 5)
+        self.assertTrue(any("blank" in w.lower() or "contrast" in w.lower() for w in noise_info.warnings))
+        self.assertEqual(np.asarray(load_rgb_image(noise_info.rgb_image)).dtype, np.uint8)
+
+    def test_monochrome1_monochrome2_polarity_and_no_double_inversion(self) -> None:
+        from io import BytesIO
+        from PIL import PngImagePlugin
+        from app.utils.image_processing import inspect_and_prepare_image, load_rgb_image
+
+        arr = np.tile(np.linspace(20, 220, 160, dtype=np.uint8), (160, 1))
+        img = Image.fromarray(arr, mode="L")
+        pnginfo = PngImagePlugin.PngInfo()
+        pnginfo.add_text("PhotometricInterpretation", "MONOCHROME1")
+        buf = BytesIO()
+        img.save(buf, format="PNG", pnginfo=pnginfo)
+
+        prep_m1 = inspect_and_prepare_image(buf.getvalue())
+        self.assertEqual(prep_m1.polarity_status, "monochrome1_inverted_via_metadata")
+        out_arr = np.asarray(prep_m1.rgb_image, dtype=np.uint8)
+        self.assertGreater(int(out_arr[80, 0, 0]), 200)
+        self.assertLess(int(out_arr[80, -1, 0]), 50)
+
+        # Calling load_rgb_image again must NOT double-invert
+        second_pass = np.asarray(load_rgb_image(prep_m1.rgb_image), dtype=np.uint8)
+        self.assertTrue(np.array_equal(out_arr, second_pass))
+
+        # Suspected inverted image WITHOUT metadata: warn cleanly but preserve original pixels
+        inv_like = np.full((160, 160), 240, dtype=np.uint8)
+        inv_like[40:120, 40:120] = 60
+        prep_suspect = inspect_and_prepare_image(Image.fromarray(inv_like, mode="L"))
+        self.assertEqual(prep_suspect.polarity_status, "suspected_inverted_no_metadata")
+        self.assertTrue(any("inverted polarity" in w.lower() for w in prep_suspect.warnings))
+        self.assertGreater(int(np.asarray(prep_suspect.rgb_image)[0, 0, 0]), 220)
+
+    def test_unsupported_mode_and_non_square_quality_warnings(self) -> None:
+        from app.utils.image_processing import inspect_and_prepare_image
+
+        tall = Image.fromarray(
+            np.tile(np.linspace(10, 240, 120, dtype=np.uint8), (360, 1)),
+            mode="L",
+        )
+        tall_info = inspect_and_prepare_image(tall)
+        self.assertTrue(any("aspect ratio" in w.lower() for w in tall_info.warnings))
+        tensor = preprocess_xray_image(tall_info.rgb_image)
+        self.assertEqual(tuple(tensor.shape), (1, 3, 224, 224))
+        self.assertTrue(torch.isfinite(tensor).all())
+
+        with self.assertRaises(ImagePreprocessingError):
+            preprocess_xray_image(Image.new("CMYK", (128, 128), color=(0, 0, 0, 0)))
+
+    def test_borderline_state_and_validated_screening_profile_preserve_official_baseline(self) -> None:
+        import json
+
+        official_disk = json.loads(self.settings.cura_thresholds_path.read_text(encoding="utf-8"))
+        self.assertEqual(official_disk, EXPECTED_THRESHOLDS)
+
+        # Create logits yielding Effusion (idx 2, thresh 0.55) prob ~ 0.50 (borderline: within 0.10 below 0.55)
+        borderline_logits = [-4.0] * 14
+        borderline_logits[2] = 0.0  # sigmoid(0) = 0.50 -> diff = -0.05 (near threshold)
+        b_bundle = CuraModelBundle(
+            model_name=self.bundle.model_name,
+            ensemble_type="simple_average",
+            architectures=("densenet121", "densenet169", "convnext_tiny"),
+            models={
+                "densenet121": _ConstantLogitModel(borderline_logits),
+                "densenet169": _ConstantLogitModel(borderline_logits),
+                "convnext_tiny": _ConstantLogitModel(borderline_logits),
+            },
+            diseases=tuple(EXPECTED_DISEASES),
+            thresholds=dict(EXPECTED_THRESHOLDS),
+            input_size=(224, 224),
+            normalization_mean=(0.4967, 0.4967, 0.4967),
+            normalization_std=(0.2478, 0.2478, 0.2478),
+            dropout_p=0.2,
+            device="cpu",
+        )
+        clf = CuraClassifier(settings=self.settings, bundle=b_bundle)
+        synthetic_img = Image.new("RGB", (224, 224), color=(110, 110, 110))
+
+        base_res = clf.predict(synthetic_img, operating_profile="official_baseline")
+        self.assertEqual(base_res.classification_status, "BORDERLINE")
+        self.assertEqual(base_res.borderline_findings, ["Effusion"])
+        self.assertFalse(base_res.any_threshold_crossed)
+        self.assertEqual(base_res.operating_profile, "official_baseline")
+        self.assertTrue(base_res.predictions[2].near_threshold)
+        self.assertAlmostEqual(base_res.predictions[2].distance_from_threshold, -0.05, places=4)
+        self.assertEqual(base_res.top_ranked_findings[0]["disease_name"], "Effusion")
+        self.assertNotIn("normal", base_res.summary_message.lower())
+
+        # Validated screening profile has Cardiomegaly threshold 0.34 & Effusion 0.51
+        scr_res = clf.predict(synthetic_img, operating_profile="validated_screening_v1")
+        self.assertEqual(scr_res.operating_profile, "validated_screening_v1")
+        self.assertAlmostEqual(scr_res.predictions[2].threshold, 0.51, places=4)
+        self.assertAlmostEqual(scr_res.predictions[2].probability, 0.50, places=4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

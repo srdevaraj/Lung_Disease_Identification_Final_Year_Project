@@ -2,7 +2,13 @@ import { useRef, useState } from "react";
 import { ImagePlus, Loader2, RefreshCw, ScanLine, Trash2, UploadCloud } from "lucide-react";
 import ErrorBanner from "../common/ErrorBanner";
 import MedicalDisclaimer from "../common/MedicalDisclaimer";
-import { CURA_DISEASES, GRADCAM_ARCHITECTURES, formatBytes, formatDiseaseLabel } from "../../utils/formatters";
+import {
+  CURA_DISEASES,
+  GRADCAM_ARCHITECTURES,
+  OPERATING_PROFILES,
+  formatBytes,
+  formatDiseaseLabel,
+} from "../../utils/formatters";
 import { MAX_UPLOAD_SIZE_MB, validateXrayFile } from "../../utils/validation";
 import "./XrayWorkspace.css";
 
@@ -16,11 +22,13 @@ export default function ImageUploadPanel({
   includeGradcam,
   gradcamArchitecture,
   gradcamDisease,
+  operatingProfile = "official_baseline",
   onSelectFile,
   onClearFile,
   onChangeIncludeGradcam,
   onChangeArchitecture,
   onChangeDisease,
+  onChangeOperatingProfile,
   onAnalyze,
 }) {
   const inputRef = useRef(null);
@@ -207,6 +215,33 @@ export default function ImageUploadPanel({
                 execution
               </div>
             </div>
+
+            {typeof onChangeOperatingProfile === "function" && (
+              <div className="form-field">
+                <label className="form-label" htmlFor="operating-profile">
+                  Threshold Operating Profile
+                </label>
+                <select
+                  id="operating-profile"
+                  className="form-select"
+                  value={operatingProfile}
+                  disabled={isAnalyzing}
+                  onChange={(e) => onChangeOperatingProfile(e.target.value)}
+                >
+                  {OPERATING_PROFILES.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="form-hint">
+                  {(
+                    OPERATING_PROFILES.find((p) => p.value === operatingProfile) ||
+                    OPERATING_PROFILES[0]
+                  ).description}
+                </p>
+              </div>
+            )}
 
             <div className="form-field">
               <label

@@ -23,7 +23,8 @@ Return ONLY a JSON object with two string keys: "findings_narrative" and "impres
 Instructions:
 - Write 1 to 2 neutral screening sentences for each key.
 - Explicitly name the exact category string(s) from "positive_findings" inside BOTH "findings_narrative" and "impression_narrative".
-- If "positive_findings" is empty, state that all evaluated screening categories were below decision threshold.
+- If "positive_findings" is empty and "borderline_findings" is non-empty, note that no category crossed threshold while stating that the "borderline_findings" category(s) were near threshold and require careful review (never call them confirmed or above threshold).
+- If both "positive_findings" and "borderline_findings" are empty, state that all evaluated screening categories were below decision threshold.
 - State that independent review by a qualified clinician is required.
 - Omit any spatial anatomy, body side, numeric values, patient details, clinical history, or next steps."""
 

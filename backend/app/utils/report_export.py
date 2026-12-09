@@ -341,7 +341,15 @@ def _render_pdf_with_preset(
     ]
 
     for idx, item in enumerate(report.predictions_snapshot, start=1):
-        status_label = "ABOVE THRESHOLD" if item.predicted else "Below threshold"
+        is_near = bool(getattr(item, "near_threshold", False)) or (
+            not item.predicted and 0.0 < (float(item.threshold) - float(item.probability)) <= 0.10
+        )
+        if item.predicted:
+            status_label = "ABOVE THRESHOLD"
+        elif is_near:
+            status_label = "Near threshold"
+        else:
+            status_label = "Below threshold"
         table_rows.append(
             [
                 format_disease_label(item.disease_name),
@@ -355,6 +363,13 @@ def _render_pdf_with_preset(
                 [
                     ("FONTNAME", (0, idx), (-1, idx), "Helvetica-Bold"),
                     ("TEXTCOLOR", (3, idx), (3, idx), colors.HexColor("#B36B12")),
+                ]
+            )
+        elif is_near:
+            table_style_commands.extend(
+                [
+                    ("FONTNAME", (0, idx), (-1, idx), "Helvetica-Bold"),
+                    ("TEXTCOLOR", (3, idx), (3, idx), colors.HexColor("#168C86")),
                 ]
             )
 

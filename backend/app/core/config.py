@@ -76,6 +76,11 @@ class Settings:
     report_llm_threads: int = 4
     report_llm_temperature: float = 0.1
     report_llm_unload_after_generation: bool = True
+    cura_screening_profile_path: Path = (
+        BACKEND_DIR / "models" / "cura" / "screening_profile_v1.json"
+    )
+    near_threshold_margin: float = 0.10
+    default_operating_profile: str = "official_baseline"
 
 
 def _parse_positive_int(raw_value: str | None, default: int) -> int:
@@ -173,6 +178,19 @@ def get_settings() -> Settings:
         ),
         report_llm_unload_after_generation=_parse_bool(
             os.getenv("REPORT_LLM_UNLOAD_AFTER_GENERATION"), default=True
+        ),
+        cura_screening_profile_path=(
+            _resolve_backend_path(os.getenv("CURA_SCREENING_PROFILE_PATH"))
+            if os.getenv("CURA_SCREENING_PROFILE_PATH")
+            else cura_model_dir / "screening_profile_v1.json"
+        ),
+        near_threshold_margin=min(
+            0.50,
+            _parse_non_negative_float(os.getenv("NEAR_THRESHOLD_MARGIN"), default=0.10),
+        ),
+        default_operating_profile=(
+            os.getenv("DEFAULT_OPERATING_PROFILE", "official_baseline").strip()
+            or "official_baseline"
         ),
     )
 

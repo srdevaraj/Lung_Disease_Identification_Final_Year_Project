@@ -19,6 +19,22 @@ class ImageMetadataSchema(BaseModel):
     width: int
     height: int
     size_bytes: int
+    original_mode: Optional[str] = None
+    bit_depth: Optional[int] = None
+    resize_strategy: Optional[str] = None
+    polarity_status: Optional[str] = None
+    quality_warnings: list[str] = Field(default_factory=list)
+
+
+class TopRankedFindingSchema(BaseModel):
+    """Top-ranked probability summary with distance to operating threshold."""
+
+    disease_name: str
+    probability: float
+    threshold: float
+    distance_from_threshold: float
+    predicted: bool
+    near_threshold: bool = False
 
 
 class DiseasePredictionSchema(BaseModel):
@@ -29,6 +45,8 @@ class DiseasePredictionSchema(BaseModel):
     threshold: float
     predicted: bool
     status: str
+    near_threshold: bool = False
+    distance_from_threshold: Optional[float] = None
 
 
 class ClassificationResponseSchema(BaseModel):
@@ -44,6 +62,12 @@ class ClassificationResponseSchema(BaseModel):
     positive_findings: list[str]
     any_threshold_crossed: bool
     summary_message: str
+    classification_status: str = "NO_THRESHOLD_CROSSED"
+    near_threshold_margin: float = 0.10
+    borderline_findings: list[str] = Field(default_factory=list)
+    top_ranked_findings: list[TopRankedFindingSchema] = Field(default_factory=list)
+    operating_profile: str = "official_baseline"
+    operating_profile_label: str = "Official Baseline Profile"
     disclaimer: str = NON_DIAGNOSTIC_DISCLAIMER
 
 

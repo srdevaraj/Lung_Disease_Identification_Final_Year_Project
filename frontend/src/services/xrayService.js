@@ -5,11 +5,13 @@ export async function analyzeXray({
   includeGradcam = true,
   gradcamArchitecture = "ensemble",
   gradcamDisease = "",
+  operatingProfile = "official_baseline",
   signal,
 }) {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("include_gradcam", includeGradcam ? "true" : "false");
+  formData.append("operating_profile", operatingProfile || "official_baseline");
 
   if (includeGradcam) {
     formData.append("gradcam_architecture", gradcamArchitecture || "ensemble");

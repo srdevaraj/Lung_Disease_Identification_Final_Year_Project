@@ -575,6 +575,78 @@ class TestSinglePageA4PdfExport(unittest.TestCase):
         pdf_bytes = export_report_pdf(report)
         self._assert_single_a4_page(pdf_bytes)
 
+    def test_borderline_report_context_validation_fallback_and_single_a4_pdf(self) -> None:
+        from app.services.report_grounding import build_deterministic_fallback_narrative
+
+        analysis, preds = _make_sample_analysis(uuid.uuid4(), [])
+        for pred in preds:
+            if pred.disease_name == "Effusion":
+                pred.prediction_score = 0.50  # thresh=0.55 -> near threshold (0.05 below)
+        analysis.predictions = preds
+
+        context = build_deterministic_report_context(analysis)
+        self.assertEqual(context.classification_status, "BORDERLINE")
+        self.assertEqual(context.borderline_findings, ["Effusion"])
+        self.assertIn("BORDERLINE", context.clinical_context_summary)
+
+        # Overstating borderline as threshold-crossed must be rejected
+        overstated = validate_llm_narrative(
+            {
+                "findings_narrative": "Automated screening shows above threshold Effusion across thorax.",
+                "impression_narrative": "Effusion requires qualified clinician review.",
+            },
+            context,
+        )
+        self.assertFalse(overstated.passed)
+
+        # Grounded borderline narrative passes
+        grounded = validate_llm_narrative(
+            {
+                "findings_narrative": (
+                    "No category crossed threshold, while Effusion fell near its operating threshold."
+                ),
+                "impression_narrative": (
+                    "Preliminary borderline screening requires careful review of Effusion by a clinician."
+                ),
+            },
+            context,
+        )
+        self.assertTrue(grounded.passed, msg=f"Unexpected rejection: {grounded.notes}")
+
+        # Deterministic fallback preserves borderline state & single-page PDF renders cleanly
+        f_text, i_text = build_deterministic_fallback_narrative(context)
+        self.assertIn("near-threshold", f_text.lower())
+        self.assertIn("borderline", i_text.lower())
+
+        report = ReportResponse(
+            report_id=uuid.uuid4(),
+            analysis_id=analysis.id,
+            user_id=analysis.user_id,
+            report_title=REPORT_TITLE,
+            report_status="fallback",
+            generation_mode="deterministic_fallback",
+            model_name="deterministic-template",
+            clinical_context_summary=context.clinical_context_summary,
+            findings_section=f_text,
+            impression_section=i_text,
+            positive_findings=context.positive_findings,
+            predictions_snapshot=[
+                DiseasePredictionSchema(**item) for item in context.predictions_snapshot
+            ],
+            gradcam_summary=context.gradcam_summary,
+            limitations_section=context.limitations_section,
+            disclaimer=context.disclaimer,
+            full_report_text="Borderline report",
+            validation_passed=False,
+            validation_notes=["Fallback used"],
+            generation_time_ms=12.0,
+            prompt_tokens=None,
+            completion_tokens=None,
+            created_at=datetime.now(timezone.utc),
+        )
+        pdf_bytes = export_report_pdf(report)
+        self._assert_single_a4_page(pdf_bytes)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

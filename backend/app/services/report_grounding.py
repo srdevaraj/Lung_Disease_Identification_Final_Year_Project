@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
+from app.core.config import get_settings
 from app.models.xray_analysis import XrayAnalysis
 
 REPORT_TITLE = "AI-Assisted Chest X-Ray Preliminary Draft Report"
@@ -112,6 +113,9 @@ class DeterministicReportContext:
     limitations_section: str
     disclaimer: str
     llm_input_payload: dict[str, Any]
+    borderline_findings: list[str] = field(default_factory=list)
+    classification_status: str = "NO_THRESHOLD_CROSSED"
+    near_threshold_margin: float = 0.10
 
 
 @dataclass(frozen=True)
@@ -159,6 +163,8 @@ def _is_negated_only(text: str, disease_name: str) -> bool:
 
 def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicReportContext:
     """Construct code-verified context, probabilities snapshot, Grad-CAM note, and limitations."""
+    settings = get_settings()
+    margin = float(settings.near_threshold_margin)
     sorted_predictions = sorted(
         analysis.predictions,
         key=lambda item: float(item.prediction_score),
@@ -167,12 +173,17 @@ def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicR
 
     predictions_snapshot: list[dict[str, Any]] = []
     positive_findings: list[str] = []
+    borderline_findings: list[str] = []
     for pred in sorted_predictions:
         score = round(float(pred.prediction_score), 6)
         thresh = round(float(pred.threshold), 6)
         is_positive = bool(pred.predicted)
+        dist = round(score - thresh, 6)
+        is_near = (not is_positive) and (0.0 < (thresh - score) <= margin)
         if is_positive:
             positive_findings.append(pred.disease_name)
+        elif is_near:
+            borderline_findings.append(pred.disease_name)
         predictions_snapshot.append(
             {
                 "disease_name": pred.disease_name,
@@ -180,22 +191,35 @@ def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicR
                 "threshold": thresh,
                 "predicted": is_positive,
                 "status": pred.status,
+                "near_threshold": is_near,
+                "distance_from_threshold": dist,
             }
         )
 
     total_evaluated = len(predictions_snapshot)
     pos_count = len(positive_findings)
+    borderline_count = len(borderline_findings)
     neg_count = max(0, total_evaluated - pos_count)
 
     positive_display = [format_disease_label(item) for item in positive_findings]
+    borderline_display = [format_disease_label(item) for item in borderline_findings]
     architectures_text = ", ".join(analysis.architectures) if analysis.architectures else "Cura ensemble"
 
     if pos_count > 0:
+        classification_status = "DISEASE_PREDICTED"
         findings_clause = (
             f"{pos_count} of {total_evaluated} evaluated thoracic categories crossed model-specific "
             f"decision thresholds ({', '.join(positive_display)})."
         )
+    elif borderline_count > 0:
+        classification_status = "BORDERLINE"
+        findings_clause = (
+            f"0 of {total_evaluated} evaluated thoracic categories crossed their configured thresholds, "
+            f"but {borderline_count} category(s) fell within the near-threshold borderline margin "
+            f"({', '.join(borderline_display)})."
+        )
     else:
+        classification_status = "NO_THRESHOLD_CROSSED"
         findings_clause = (
             f"0 of {total_evaluated} evaluated thoracic categories crossed model-specific "
             "decision thresholds."
@@ -205,7 +229,7 @@ def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicR
         f"Automated chest radiograph input ({analysis.image_format}, "
         f"{analysis.image_width}x{analysis.image_height} px) evaluated by {analysis.model_name} "
         f"({architectures_text}) on {analysis.device.upper()} in {analysis.inference_time_ms:.1f} ms. "
-        f"{findings_clause} Remaining {neg_count} categories were below threshold."
+        f"Result state: {classification_status}. {findings_clause} Remaining {neg_count} categories were below threshold."
     )
 
     if analysis.gradcam_generated and analysis.gradcam_disease:
@@ -233,8 +257,10 @@ def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicR
     )
 
     llm_input_payload: dict[str, Any] = {
+        "classification_status": classification_status,
         "any_threshold_crossed": pos_count > 0,
         "positive_findings": positive_display,
+        "borderline_findings": borderline_display,
         "evaluated_category_count": total_evaluated,
         "below_threshold_count": neg_count,
         "gradcam_available": bool(analysis.gradcam_generated),
@@ -254,6 +280,9 @@ def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicR
         limitations_section=limitations_section,
         disclaimer=REPORT_NON_DIAGNOSTIC_DISCLAIMER,
         llm_input_payload=llm_input_payload,
+        borderline_findings=borderline_findings,
+        classification_status=classification_status,
+        near_threshold_margin=margin,
     )
 
 
@@ -311,6 +340,7 @@ def validate_llm_narrative(
             break
 
     positive_set = set(context.positive_findings)
+    borderline_set = set(context.borderline_findings)
     mentioned = _resolve_canonical_mentions(combined)
 
     for pattern in FALSE_NORMAL_PATTERNS:
@@ -322,7 +352,7 @@ def validate_llm_narrative(
 
     if positive_set:
         mentioned_in_findings = _resolve_canonical_mentions(findings)
-        for extra in sorted(mentioned - positive_set):
+        for extra in sorted(mentioned - positive_set - borderline_set):
             if not _is_negated_only(combined, extra):
                 reasons.append(
                     f"LLM affirmed '{extra}' which did not cross threshold in Cura results."
@@ -333,6 +363,18 @@ def validate_llm_narrative(
             reasons.append(
                 f"LLM omitted threshold-crossed finding(s) from findings_narrative: {', '.join(missing_from_findings)}."
             )
+    elif borderline_set:
+        for extra in sorted(mentioned - borderline_set):
+            if not _is_negated_only(combined, extra):
+                reasons.append(
+                    f"LLM positively mentioned '{extra}' even though it neither crossed threshold nor fell near threshold."
+                )
+        for b_item in sorted(borderline_set):
+            variants = "|".join(re.escape(v) for v in CANONICAL_DISEASE_TERMS.get(b_item, (b_item.lower(),)))
+            if re.search(rf"(?:crossed\s+(?:the\s+)?threshold|above\s+threshold|positive\s+for)\s+[^.]*(?:{variants})", combined, re.IGNORECASE):
+                reasons.append(
+                    f"LLM overstated borderline finding '{b_item}' as threshold-crossed."
+                )
     else:
         for extra in sorted(mentioned):
             if not _is_negated_only(combined, extra):
@@ -376,11 +418,24 @@ def build_deterministic_fallback_narrative(
             f"{joined}. Qualified clinician review of the original radiograph and clinical context is "
             "required before any diagnostic or management conclusion."
         )
+    elif context.borderline_findings:
+        borderline_labels = [format_disease_label(item) for item in context.borderline_findings]
+        joined = ", ".join(borderline_labels)
+        findings_text = (
+            f"No disease probability crossed the configured operating thresholds across the {total_evaluated} "
+            f"evaluated thoracic categories; however, near-threshold probability scores within the "
+            f"borderline review margin were observed for {joined}."
+        )
+        impression_text = (
+            f"Non-diagnostic preliminary borderline screening draft: some predicted probabilities ({joined}) "
+            "are close to their configured thresholds without crossing them. Careful review by a qualified "
+            "clinician of the original radiograph and clinical context is required."
+        )
     else:
         findings_text = (
             "None of the 14 evaluated thoracic screening categories crossed their respective "
-            "model-specific decision thresholds in the automated Cura ensemble assessment. "
-            "Below-threshold probabilities for all evaluated categories are reported in the structured summary."
+            "model-specific decision thresholds or fell within the near-threshold borderline margin "
+            "in the automated Cura ensemble assessment. All category probabilities are reported in the structured summary."
         )
         impression_text = (
             "Non-diagnostic preliminary AI-assisted draft: no evaluated thoracic category crossed "
@@ -423,7 +478,12 @@ def assemble_full_report_text(
     ]
 
     for pred in context.predictions_snapshot:
-        flag = "ABOVE THRESHOLD" if pred["predicted"] else "Below threshold"
+        if pred["predicted"]:
+            flag = "ABOVE THRESHOLD"
+        elif pred.get("near_threshold"):
+            flag = "Near threshold (borderline)"
+        else:
+            flag = "Below threshold"
         pct = pred["probability"] * 100.0
         lines.append(
             f"- {format_disease_label(pred['disease_name']):<20} | "

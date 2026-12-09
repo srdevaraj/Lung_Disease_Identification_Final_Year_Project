@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import inspect
+import json
 import math
 import uuid
 from typing import Optional
@@ -11,6 +13,7 @@ from fastapi import UploadFile
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AnalysisNotFoundError, DatabaseError, GradCAMError
+from app.core.logging import get_logger
 from app.models.prediction import Prediction
 from app.models.xray_analysis import XrayAnalysis
 from app.repositories.xray_repository import XrayRepository
@@ -25,13 +28,23 @@ from app.schemas.xray import (
     DiseasePredictionSchema,
     GradCAMResponseSchema,
     ImageMetadataSchema,
+    TopRankedFindingSchema,
     XrayAnalysisResponse,
     XrayHistoryItemSchema,
     XrayHistoryResponse,
 )
+from app.services.ai.cura_classifier import (
+    OFFICIAL_PROFILE_ID,
+    OFFICIAL_PROFILE_LABEL,
+    SCREENING_PROFILE_ID,
+    SCREENING_PROFILE_LABEL,
+)
 from app.services.localization_service import LocalizationService
 from app.services.prediction_service import PredictionService
 from app.utils.file_validation import read_and_validate_xray_upload
+from app.utils.image_processing import inspect_and_prepare_image
+
+logger = get_logger("app.services.xray")
 
 VALID_GRADCAM_ARCHITECTURES = frozenset(
     {"ensemble", "densenet121", "densenet169", "convnext_tiny"}
@@ -45,10 +58,115 @@ def _encode_base64_png(png_bytes: Optional[bytes]) -> Optional[str]:
     return base64.b64encode(png_bytes).decode("ascii")
 
 
+def _derive_classification_insights(
+    predictions: list[DiseasePredictionSchema],
+    positive_findings: list[str],
+    summary_message: str,
+    margin: float,
+) -> tuple[list[DiseasePredictionSchema], str, list[str], list[TopRankedFindingSchema], str]:
+    """Compute consistent near-threshold, borderline, and top-ranked fields for API responses."""
+    enriched: list[DiseasePredictionSchema] = []
+    borderline_candidates: list[tuple[float, str]] = []
+
+    for item in predictions:
+        dist = round(float(item.probability) - float(item.threshold), 6)
+        near = (not item.predicted) and (0.0 < (float(item.threshold) - float(item.probability)) <= margin)
+        if near:
+            borderline_candidates.append((float(item.probability), item.disease_name))
+        enriched.append(
+            DiseasePredictionSchema(
+                disease_name=item.disease_name,
+                probability=item.probability,
+                threshold=item.threshold,
+                predicted=item.predicted,
+                status=item.status,
+                near_threshold=near,
+                distance_from_threshold=dist,
+            )
+        )
+
+    borderline_candidates.sort(key=lambda pair: pair[0], reverse=True)
+    borderline_findings = [name for _, name in borderline_candidates]
+
+    if positive_findings:
+        classification_status = "DISEASE_PREDICTED"
+        resolved_summary = summary_message
+    elif borderline_findings:
+        classification_status = "BORDERLINE"
+        if "close to their configured thresholds" in summary_message.lower():
+            resolved_summary = summary_message
+        else:
+            resolved_summary = (
+                "No finding crossed the configured thresholds, though one or more probabilities "
+                "are close to their configured thresholds and require careful review."
+            )
+    else:
+        classification_status = "NO_THRESHOLD_CROSSED"
+        resolved_summary = summary_message
+
+    top_ranked = [
+        TopRankedFindingSchema(
+            disease_name=item.disease_name,
+            probability=item.probability,
+            threshold=item.threshold,
+            distance_from_threshold=float(item.distance_from_threshold or 0.0),
+            predicted=item.predicted,
+            near_threshold=item.near_threshold,
+        )
+        for item in sorted(enriched, key=lambda p: p.probability, reverse=True)[:5]
+    ]
+    return enriched, classification_status, borderline_findings, top_ranked, resolved_summary
+
+
+def _infer_profile_from_predictions(
+    predictions: list[DiseasePredictionSchema],
+    settings: Settings | None = None,
+) -> tuple[str, str]:
+    """Identify which threshold profile produced a persisted prediction list."""
+    cfg = settings or get_settings()
+    screening_path = cfg.cura_screening_profile_path
+    thresh_by_disease = {p.disease_name: float(p.threshold) for p in predictions}
+    if screening_path.is_file():
+        try:
+            payload = json.loads(screening_path.read_text(encoding="utf-8"))
+            scr_thresh = payload.get("thresholds") or {}
+            # Cardiomegaly (0.34 vs 0.55) & Atelectasis (0.46 vs 0.55) uniquely distinguish validated_screening_v1
+            if (
+                abs(thresh_by_disease.get("Cardiomegaly", -1.0) - float(scr_thresh.get("Cardiomegaly", -2.0))) < 1e-6
+                and abs(thresh_by_disease.get("Atelectasis", -1.0) - float(scr_thresh.get("Atelectasis", -2.0))) < 1e-6
+            ):
+                return SCREENING_PROFILE_ID, str(payload.get("profile_name") or SCREENING_PROFILE_LABEL)
+        except Exception:
+            pass
+    return OFFICIAL_PROFILE_ID, OFFICIAL_PROFILE_LABEL
+
+
 def _to_classification_schema(
     result: CuraClassificationResult,
+    margin: float | None = None,
 ) -> ClassificationResponseSchema:
     """Map internal CuraClassificationResult dataclass to Pydantic schema."""
+    effective_margin = float(
+        margin if margin is not None else getattr(result, "near_threshold_margin", 0.10)
+    )
+    raw_preds = [
+        DiseasePredictionSchema(
+            disease_name=item.disease_name,
+            probability=item.probability,
+            threshold=item.threshold,
+            predicted=item.predicted,
+            status=item.status,
+            near_threshold=bool(getattr(item, "near_threshold", False)),
+            distance_from_threshold=getattr(item, "distance_from_threshold", None),
+        )
+        for item in result.predictions
+    ]
+    enriched, cls_status, borderline, top_ranked, summary_msg = _derive_classification_insights(
+        raw_preds,
+        positive_findings=list(result.positive_findings),
+        summary_message=result.summary_message,
+        margin=effective_margin,
+    )
     return ClassificationResponseSchema(
         model_name=result.model_name,
         ensemble_type=result.ensemble_type,
@@ -56,19 +174,16 @@ def _to_classification_schema(
         device=result.device,
         inference_time_ms=result.inference_time_ms,
         diseases=list(result.diseases),
-        predictions=[
-            DiseasePredictionSchema(
-                disease_name=item.disease_name,
-                probability=item.probability,
-                threshold=item.threshold,
-                predicted=item.predicted,
-                status=item.status,
-            )
-            for item in result.predictions
-        ],
+        predictions=enriched,
         positive_findings=list(result.positive_findings),
         any_threshold_crossed=result.any_threshold_crossed,
-        summary_message=result.summary_message,
+        summary_message=summary_msg,
+        classification_status=cls_status,
+        near_threshold_margin=effective_margin,
+        borderline_findings=borderline,
+        top_ranked_findings=top_ranked,
+        operating_profile=getattr(result, "operating_profile", OFFICIAL_PROFILE_ID),
+        operating_profile_label=getattr(result, "operating_profile_label", OFFICIAL_PROFILE_LABEL),
         disclaimer=result.disclaimer,
     )
 
@@ -113,7 +228,16 @@ def _orm_predictions_to_schema(record: XrayAnalysis) -> list[DiseasePredictionSc
 def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
     """Map a persisted XrayAnalysis ORM record and its predictions into XrayAnalysisResponse."""
     diseases = [item.disease_name for item in record.predictions]
-    predictions = _orm_predictions_to_schema(record)
+    raw_predictions = _orm_predictions_to_schema(record)
+    cfg = get_settings()
+    margin = float(cfg.near_threshold_margin)
+    predictions, cls_status, borderline, top_ranked, summary_msg = _derive_classification_insights(
+        raw_predictions,
+        positive_findings=list(record.positive_findings),
+        summary_message=record.summary_message,
+        margin=margin,
+    )
+    profile_id, profile_label = _infer_profile_from_predictions(predictions, settings=cfg)
 
     disease_index: Optional[int] = None
     if record.gradcam_disease and record.gradcam_disease in diseases:
@@ -148,7 +272,13 @@ def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
             predictions=predictions,
             positive_findings=list(record.positive_findings),
             any_threshold_crossed=record.any_threshold_crossed,
-            summary_message=record.summary_message,
+            summary_message=summary_msg,
+            classification_status=cls_status,
+            near_threshold_margin=margin,
+            borderline_findings=borderline,
+            top_ranked_findings=top_ranked,
+            operating_profile=profile_id,
+            operating_profile_label=profile_label,
             disclaimer=NON_DIAGNOSTIC_DISCLAIMER,
         ),
         gradcam=GradCAMResponseSchema(
@@ -221,6 +351,7 @@ class XrayService:
         include_gradcam: bool = True,
         gradcam_architecture: Optional[str] = "ensemble",
         gradcam_disease: Optional[str] = None,
+        operating_profile: Optional[str] = None,
     ) -> XrayAnalysisResponse:
         """Validate upload, run classification + optional Grad-CAM, and persist analysis for user."""
         if self._xray_repository is None:
@@ -230,6 +361,8 @@ class XrayService:
             upload_file=upload_file,
             max_upload_size_mb=self._settings.max_upload_size_mb,
         )
+        prepared = inspect_and_prepare_image(validated.image)
+        logger.info("Preprocessed chest X-ray upload | %s", prepared.as_log_metadata())
 
         normalized_arch = (gradcam_architecture or "ensemble").strip().lower()
         if include_gradcam and normalized_arch not in VALID_GRADCAM_ARCHITECTURES:
@@ -238,8 +371,18 @@ class XrayService:
                 f"Unsupported gradcam_architecture '{gradcam_architecture}'. Allowed: {allowed}"
             )
 
-        classification_result = self._prediction_service.classify_xray(validated.image)
-        classification_schema = _to_classification_schema(classification_result)
+        classify_sig = inspect.signature(self._prediction_service.classify_xray)
+        if "operating_profile" in classify_sig.parameters:
+            classification_result = self._prediction_service.classify_xray(
+                prepared.rgb_image,
+                operating_profile=operating_profile,
+            )
+        else:
+            classification_result = self._prediction_service.classify_xray(prepared.rgb_image)
+        classification_schema = _to_classification_schema(
+            classification_result,
+            margin=self._settings.near_threshold_margin,
+        )
 
         if not include_gradcam:
             gradcam_schema = GradCAMResponseSchema(
@@ -286,7 +429,7 @@ class XrayService:
                     combine_arg = False
 
                 cam_result = self._localization_service.explain_finding(
-                    image=validated.image,
+                    image=prepared.rgb_image,
                     disease_name=selected_disease,
                     architecture=arch_arg,
                     combine_ensemble=combine_arg,
@@ -347,6 +490,11 @@ class XrayService:
                 width=validated.width,
                 height=validated.height,
                 size_bytes=validated.size_bytes,
+                original_mode=prepared.original_mode,
+                bit_depth=prepared.bit_depth,
+                resize_strategy=prepared.resize_strategy,
+                polarity_status=prepared.polarity_status,
+                quality_warnings=list(prepared.warnings),
             ),
             classification=classification_schema,
             gradcam=gradcam_schema,

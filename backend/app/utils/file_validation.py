@@ -112,7 +112,34 @@ async def read_and_validate_xray_upload(
             width, height = img_handle.size
             if width <= 0 or height <= 0:
                 raise FileValidationError("Image has invalid dimensions.", status_code=400)
-            rgb_image = img_handle.convert("RGB")
+            if width < 32 or height < 32:
+                raise FileValidationError(
+                    "Image dimensions are too small for evaluation (minimum 32x32 pixels).",
+                    status_code=400,
+                )
+            supported_modes = {
+                "1",
+                "L",
+                "LA",
+                "P",
+                "PA",
+                "RGB",
+                "RGBA",
+                "I",
+                "I;16",
+                "I;16L",
+                "I;16B",
+                "I;16N",
+                "F",
+                "YCbCr",
+            }
+            if img_handle.mode not in supported_modes:
+                raise FileValidationError(
+                    f"Unsupported image color mode '{img_handle.mode}'.",
+                    status_code=415,
+                )
+            preserved_image = img_handle.copy()
+            preserved_image.info = dict(getattr(img_handle, "info", {}) or {})
     except FileValidationError:
         raise
     except Image.DecompressionBombError as exc:
@@ -127,7 +154,7 @@ async def read_and_validate_xray_upload(
         ) from exc
 
     return ValidatedUploadImage(
-        image=rgb_image,
+        image=preserved_image,
         image_format=detected_format,
         width=width,
         height=height,

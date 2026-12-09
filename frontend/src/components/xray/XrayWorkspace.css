@@ -195,8 +195,34 @@
   background-color: var(--color-warning);
 }
 
+.prob-bar-fill.near {
+  background-color: var(--color-accent);
+}
+
 .prob-bar-fill.below {
   background-color: #7c95a8;
+}
+
+.top-ranked-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  background-color: var(--color-surface-subtle);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.top-ranked-item {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+}
+
+.callout-warning {
+  background-color: var(--color-warning-bg);
+  border-color: var(--color-warning-border);
+  color: var(--color-warning);
 }
 
 .prob-threshold-marker {
@@ -214,7 +240,8 @@
 
 @media (max-width: 1060px) {
   .upload-grid,
-  .results-workspace-grid {
+  .results-workspace-grid,
+  .top-ranked-strip {
     grid-template-columns: 1fr;
   }
 

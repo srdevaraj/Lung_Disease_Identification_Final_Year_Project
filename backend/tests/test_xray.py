@@ -582,6 +582,43 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
                     cleanup_db.execute(delete(User).where(User.id == created_user_id))
                 cleanup_db.commit()
 
+    def test_upload_16bit_png_tiny_rejection_and_profile_param(self) -> None:
+        import numpy as np
+
+        client, _, _, _ = self._build_client(positive_disease=None)
+
+        # Tiny (< 32x32) image must be rejected cleanly with HTTP 400
+        tiny_bytes = _make_image_bytes("PNG", mode="RGB", size=(16, 16))
+        with client:
+            tiny_resp = client.post(
+                "/api/v1/xray/analyze",
+                files={"file": ("tiny.png", tiny_bytes, "image/png")},
+                data={"include_gradcam": "false"},
+            )
+            self.assertEqual(tiny_resp.status_code, 400)
+
+            # True 16-bit PNG upload with uniform dark pixels emits quality warning & 16-bit metadata
+            arr16 = np.tile(np.linspace(0, 65535, 256, dtype=np.uint16), (256, 1))
+            buf16 = BytesIO()
+            Image.fromarray(arr16).save(buf16, format="PNG")
+            ok_resp = client.post(
+                "/api/v1/xray/analyze",
+                files={"file": ("cxr16.png", buf16.getvalue(), "image/png")},
+                data={
+                    "include_gradcam": "false",
+                    "operating_profile": "validated_screening_v1",
+                },
+            )
+            self.assertEqual(ok_resp.status_code, 200)
+            payload = ok_resp.json()
+            self.assertEqual(payload["image"]["original_mode"], "I;16")
+            self.assertEqual(payload["image"]["bit_depth"], 16)
+            self.assertIn("classification_status", payload["classification"])
+            self.assertEqual(
+                payload["classification"]["classification_status"],
+                "NO_THRESHOLD_CROSSED",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

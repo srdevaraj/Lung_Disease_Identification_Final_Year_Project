@@ -17,6 +17,7 @@ export default function XrayAnalysis() {
   const [includeGradcam, setIncludeGradcam] = useState(true);
   const [gradcamArchitecture, setGradcamArchitecture] = useState("ensemble");
   const [gradcamDisease, setGradcamDisease] = useState("");
+  const [operatingProfile, setOperatingProfile] = useState("official_baseline");
 
   const [analysisResult, setAnalysisResult] = useState(null);
 
@@ -110,6 +111,7 @@ export default function XrayAnalysis() {
         includeGradcam,
         gradcamArchitecture,
         gradcamDisease,
+        operatingProfile,
         signal: controller.signal,
       });
       setAnalysisResult(response);
@@ -159,11 +161,13 @@ export default function XrayAnalysis() {
       includeGradcam={includeGradcam}
       gradcamArchitecture={gradcamArchitecture}
       gradcamDisease={gradcamDisease}
+      operatingProfile={operatingProfile}
       onSelectFile={handleSelectFile}
       onClearFile={handleClearFile}
       onChangeIncludeGradcam={setIncludeGradcam}
       onChangeArchitecture={setGradcamArchitecture}
       onChangeDisease={setGradcamDisease}
+      onChangeOperatingProfile={setOperatingProfile}
       onAnalyze={handleAnalyze}
     />
   );

@@ -29,6 +29,8 @@ class DiseasePrediction:
     threshold: float
     predicted: bool
     status: str
+    near_threshold: bool = False
+    distance_from_threshold: Optional[float] = None
 
     def to_dict(self) -> dict:
         """Return a JSON-serializable dictionary representation."""
@@ -50,6 +52,12 @@ class CuraClassificationResult:
     any_threshold_crossed: bool
     summary_message: str
     disclaimer: str = NON_DIAGNOSTIC_DISCLAIMER
+    classification_status: str = "NO_THRESHOLD_CROSSED"
+    near_threshold_margin: float = 0.10
+    borderline_findings: list[str] = field(default_factory=list)
+    top_ranked_findings: list[dict] = field(default_factory=list)
+    operating_profile: str = "official_baseline"
+    operating_profile_label: str = "Official Baseline Profile"
 
     def to_dict(self) -> dict:
         """Return a JSON-serializable dictionary representation."""
@@ -64,6 +72,12 @@ class CuraClassificationResult:
             "positive_findings": list(self.positive_findings),
             "any_threshold_crossed": self.any_threshold_crossed,
             "summary_message": self.summary_message,
+            "classification_status": self.classification_status,
+            "near_threshold_margin": self.near_threshold_margin,
+            "borderline_findings": list(self.borderline_findings),
+            "top_ranked_findings": list(self.top_ranked_findings),
+            "operating_profile": self.operating_profile,
+            "operating_profile_label": self.operating_profile_label,
             "disclaimer": self.disclaimer,
         }
 

@@ -18,6 +18,10 @@ class PredictionService:
     ) -> None:
         self._classifier = classifier or CuraClassifier(settings=settings)
 
-    def classify_xray(self, image: ImageInput) -> CuraClassificationResult:
+    def classify_xray(
+        self,
+        image: ImageInput,
+        operating_profile: str | None = None,
+    ) -> CuraClassificationResult:
         """Classify a chest X-ray image using the Cura pre-trained ensemble."""
-        return self._classifier.predict(image)
+        return self._classifier.predict(image, operating_profile=operating_profile)

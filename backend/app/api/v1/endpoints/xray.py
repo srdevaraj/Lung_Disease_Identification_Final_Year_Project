@@ -55,6 +55,15 @@ async def analyze_xray(
             "highest-probability finding that crossed its threshold (if any)."
         ),
     ),
+    operating_profile: Optional[
+        Literal["official_baseline", "validated_screening_v1"]
+    ] = Form(
+        default="official_baseline",
+        description=(
+            "Decision-threshold operating profile ('official_baseline' or "
+            "'validated_screening_v1'). Official baseline preserves ensemble_thresholds.json."
+        ),
+    ),
     current_user: User = Depends(get_current_user),
     xray_service: XrayService = Depends(get_xray_service),
 ) -> XrayAnalysisResponse:
@@ -65,6 +74,7 @@ async def analyze_xray(
         include_gradcam=include_gradcam,
         gradcam_architecture=gradcam_architecture,
         gradcam_disease=gradcam_disease,
+        operating_profile=operating_profile,
     )
 
 

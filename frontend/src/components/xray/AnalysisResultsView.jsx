@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, ExternalLink, Info, PlusCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ExternalLink, Info, PlusCircle } from "lucide-react";
 import MedicalDisclaimer from "../common/MedicalDisclaimer";
 import StatusBadge from "../common/StatusBadge";
 import {
   formatBytes,
   formatDateTime,
   formatDiseaseLabel,
+  formatDistancePoints,
   formatDurationMs,
+  formatPolarityStatus,
   formatProbabilityPercent,
 } from "../../utils/formatters";
 import "./XrayWorkspace.css";
@@ -52,6 +54,21 @@ export default function AnalysisResultsView({
           : null;
 
   const positiveCount = classification?.positive_findings?.length ?? 0;
+  const borderlineCount = classification?.borderline_findings?.length ?? 0;
+  const classificationStatus =
+    classification?.classification_status ||
+    (positiveCount > 0 ? "DISEASE_PREDICTED" : borderlineCount > 0 ? "BORDERLINE" : "NO_THRESHOLD_CROSSED");
+  const isPredicted = classificationStatus === "DISEASE_PREDICTED";
+  const isBorderline = classificationStatus === "BORDERLINE";
+  const topRanked = (classification?.top_ranked_findings || []).slice(0, 3);
+  const qualityWarnings = image?.quality_warnings || [];
+
+  const statusBadgeVariant = isPredicted ? "warning" : isBorderline ? "accent" : "neutral";
+  const statusBadgeLabel = isPredicted
+    ? `${positiveCount} Above Threshold`
+    : isBorderline
+      ? "Borderline / Near-Threshold"
+      : "No Threshold Crossed";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
@@ -103,15 +120,22 @@ export default function AnalysisResultsView({
       {/* Summary Strip */}
       <section className="results-summary-strip" aria-label="Inference summary">
         <div className="summary-cell">
-          <div className="meta-kv-label">Findings Above Threshold</div>
-          <div style={{ marginTop: "4px", fontSize: "19px", fontWeight: 600, color: "var(--color-primary)" }} className="tabular">
-            {positiveCount} <span style={{ fontSize: "13px", fontWeight: 400, color: "var(--color-text-secondary)" }}>/ {classification.predictions.length} classes</span>
+          <div className="meta-kv-label">Classification State</div>
+          <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <StatusBadge variant={statusBadgeVariant}>{statusBadgeLabel}</StatusBadge>
+            <span style={{ fontSize: "12px", color: "var(--color-text-secondary)" }} className="tabular">
+              {positiveCount} / {classification.predictions.length} above
+              {isBorderline ? ` · ${borderlineCount} near` : ""}
+            </span>
           </div>
         </div>
 
         <div className="summary-cell">
-          <div className="meta-kv-label">Ensemble &amp; Device</div>
-          <div style={{ marginTop: "4px", fontSize: "13.5px", fontWeight: 500 }}>
+          <div className="meta-kv-label">Operating Profile &amp; Device</div>
+          <div style={{ marginTop: "4px", fontSize: "13px", fontWeight: 500, color: "var(--color-primary)" }}>
+            {classification.operating_profile_label || "Official Baseline Profile"}
+          </div>
+          <div style={{ marginTop: "2px", fontSize: "12px", color: "var(--color-text-secondary)" }}>
             {classification.ensemble_type} · {classification.device.toUpperCase()}
           </div>
         </div>
@@ -132,6 +156,40 @@ export default function AnalysisResultsView({
           </div>
         </div>
       </section>
+
+      {/* Non-Diagnostic State Guidance & Upload Quality Safeguards */}
+      {isBorderline && (
+        <div className="callout callout-info" role="status">
+          <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+          <div>
+            <strong>Borderline / Near-Threshold Result:</strong> Some predicted probabilities are close to their configured thresholds (within{" "}
+            {Math.round((classification.near_threshold_margin ?? 0.1) * 100)} percentage points). This result requires careful clinical review.
+          </div>
+        </div>
+      )}
+
+      {!isPredicted && !isBorderline && (
+        <div className="callout callout-info" role="status">
+          <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+          <div>
+            <strong>No disease probability crossed the configured thresholds.</strong> Below-threshold screening probabilities do not confirm a medically normal radiograph and require review by a qualified clinician.
+          </div>
+        </div>
+      )}
+
+      {qualityWarnings.length > 0 && (
+        <div className="callout callout-warning" role="alert">
+          <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+          <div>
+            <strong>Image Quality &amp; Polarity Notices:</strong>
+            <ul style={{ margin: "4px 0 0 18px", padding: 0 }}>
+              {qualityWarnings.map((warning, idx) => (
+                <li key={idx}>{warning}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {/* Main Workspace: Image Viewer + 14-Class Findings */}
       <div className="results-workspace-grid">
@@ -249,6 +307,16 @@ export default function AnalysisResultsView({
                 <span style={{ color: "var(--color-text-secondary)" }}>Architectures: </span>
                 <span className="mono">{classification.architectures.join(", ")}</span>
               </div>
+              {(image?.original_mode || image?.polarity_status) && (
+                <div>
+                  <span style={{ color: "var(--color-text-secondary)" }}>Input Pipeline: </span>
+                  <span className="mono">
+                    {image.original_mode || "RGB"}
+                    {image.bit_depth ? ` · ${image.bit_depth}-bit` : ""}
+                    {image.polarity_status ? ` · ${formatPolarityStatus(image.polarity_status)}` : ""}
+                  </span>
+                </div>
+              )}
               {gradcam?.generated && (
                 <>
                   <div>
@@ -278,12 +346,34 @@ export default function AnalysisResultsView({
               <h3 className="section-title">14-Class Classification Findings</h3>
               <p className="section-subtitle">{classification.summary_message}</p>
             </div>
-            <StatusBadge variant={classification.any_threshold_crossed ? "warning" : "neutral"}>
-              {classification.any_threshold_crossed
-                ? `${positiveCount} Above Threshold`
-                : "No Threshold Crossed"}
-            </StatusBadge>
+            <StatusBadge variant={statusBadgeVariant}>{statusBadgeLabel}</StatusBadge>
           </div>
+
+          {topRanked.length > 0 && (
+            <div className="top-ranked-strip" aria-label="Top-ranked screening probabilities">
+              <div className="meta-kv-label" style={{ gridColumn: "1 / -1", marginBottom: "2px" }}>
+                Highest-Ranked Categories &amp; Distance to Operating Threshold
+              </div>
+              {topRanked.map((entry) => (
+                <div key={entry.disease_name} className="top-ranked-item">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                    <span style={{ fontWeight: 600, fontSize: "13px", color: "var(--color-primary)" }}>
+                      {formatDiseaseLabel(entry.disease_name)}
+                    </span>
+                    <StatusBadge
+                      variant={entry.predicted ? "warning" : entry.near_threshold ? "accent" : "neutral"}
+                    >
+                      {formatProbabilityPercent(entry.probability)}
+                    </StatusBadge>
+                  </div>
+                  <div className="mono" style={{ fontSize: "11.5px", color: "var(--color-text-secondary)", marginTop: "4px" }}>
+                    Thresh {formatProbabilityPercent(entry.threshold)} · Margin{" "}
+                    {formatDistancePoints(entry.distance_from_threshold)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="table-scroll findings-desktop-table">
             <table className="data-table">
@@ -293,6 +383,7 @@ export default function AnalysisResultsView({
                   <th>Score vs. Threshold</th>
                   <th style={{ textAlign: "right" }}>Prob.</th>
                   <th style={{ textAlign: "right" }}>Threshold</th>
+                  <th style={{ textAlign: "right" }}>Margin</th>
                   <th>Status</th>
                 </tr>
               </thead>
@@ -300,9 +391,14 @@ export default function AnalysisResultsView({
                 {classification.predictions.map((item) => {
                   const pct = Math.max(0, Math.min(100, item.probability * 100));
                   const threshPct = Math.max(0, Math.min(100, item.threshold * 100));
+                  const dist =
+                    typeof item.distance_from_threshold === "number"
+                      ? item.distance_from_threshold
+                      : item.probability - item.threshold;
+                  const isNear = Boolean(item.near_threshold);
                   return (
                     <tr key={item.disease_name}>
-                      <td style={{ fontWeight: item.predicted ? 600 : 500 }}>
+                      <td style={{ fontWeight: item.predicted || isNear ? 600 : 500 }}>
                         {formatDiseaseLabel(item.disease_name)}
                       </td>
                       <td>
@@ -311,13 +407,13 @@ export default function AnalysisResultsView({
                           aria-label={`${formatDiseaseLabel(item.disease_name)} probability ${pct.toFixed(1)}% against threshold ${threshPct.toFixed(0)}%`}
                         >
                           <div
-                            className={`prob-bar-fill ${item.predicted ? "above" : "below"}`}
+                            className={`prob-bar-fill ${item.predicted ? "above" : isNear ? "near" : "below"}`}
                             style={{ width: `${pct}%` }}
                           />
                           <div
                             className="prob-threshold-marker"
                             style={{ left: `${threshPct}%` }}
-                            title={`Official threshold: ${threshPct.toFixed(0)}%`}
+                            title={`Operating threshold: ${threshPct.toFixed(0)}%`}
                           />
                         </div>
                       </td>
@@ -330,9 +426,19 @@ export default function AnalysisResultsView({
                       >
                         {formatProbabilityPercent(item.threshold)}
                       </td>
+                      <td
+                        style={{ textAlign: "right", color: "var(--color-text-secondary)" }}
+                        className="mono"
+                      >
+                        {formatDistancePoints(dist)}
+                      </td>
                       <td>
-                        <StatusBadge variant={item.predicted ? "warning" : "neutral"}>
-                          {item.predicted ? "Above Threshold" : "Below Threshold"}
+                        <StatusBadge variant={item.predicted ? "warning" : isNear ? "accent" : "neutral"}>
+                          {item.predicted
+                            ? "Above Threshold"
+                            : isNear
+                              ? "Near Threshold"
+                              : "Below Threshold"}
                         </StatusBadge>
                       </td>
                     </tr>
@@ -347,19 +453,28 @@ export default function AnalysisResultsView({
             {classification.predictions.map((item) => {
               const pct = Math.max(0, Math.min(100, item.probability * 100));
               const threshPct = Math.max(0, Math.min(100, item.threshold * 100));
+              const dist =
+                typeof item.distance_from_threshold === "number"
+                  ? item.distance_from_threshold
+                  : item.probability - item.threshold;
+              const isNear = Boolean(item.near_threshold);
               return (
                 <div key={item.disease_name} className="finding-mobile-row">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                    <span style={{ fontWeight: item.predicted ? 600 : 500 }}>
+                    <span style={{ fontWeight: item.predicted || isNear ? 600 : 500 }}>
                       {formatDiseaseLabel(item.disease_name)}
                     </span>
-                    <StatusBadge variant={item.predicted ? "warning" : "neutral"}>
-                      {item.predicted ? "Above Threshold" : "Below Threshold"}
+                    <StatusBadge variant={item.predicted ? "warning" : isNear ? "accent" : "neutral"}>
+                      {item.predicted
+                        ? "Above Threshold"
+                        : isNear
+                          ? "Near Threshold"
+                          : "Below Threshold"}
                     </StatusBadge>
                   </div>
                   <div className="prob-bar-track">
                     <div
-                      className={`prob-bar-fill ${item.predicted ? "above" : "below"}`}
+                      className={`prob-bar-fill ${item.predicted ? "above" : isNear ? "near" : "below"}`}
                       style={{ width: `${pct}%` }}
                     />
                     <div className="prob-threshold-marker" style={{ left: `${threshPct}%` }} />
@@ -371,10 +486,13 @@ export default function AnalysisResultsView({
                       justifyContent: "space-between",
                       fontSize: "12px",
                       color: "var(--color-text-secondary)",
+                      flexWrap: "wrap",
+                      gap: "6px",
                     }}
                   >
-                    <span>Probability: {formatProbabilityPercent(item.probability)}</span>
-                    <span>Threshold: {formatProbabilityPercent(item.threshold)}</span>
+                    <span>Prob: {formatProbabilityPercent(item.probability)}</span>
+                    <span>Thresh: {formatProbabilityPercent(item.threshold)}</span>
+                    <span>Margin: {formatDistancePoints(dist)}</span>
                   </div>
                 </div>
               );
