@@ -647,6 +647,106 @@ class TestSinglePageA4PdfExport(unittest.TestCase):
         pdf_bytes = export_report_pdf(report)
         self._assert_single_a4_page(pdf_bytes)
 
+    def test_all_three_classification_states_single_page_a4_and_utilization(self) -> None:
+        from app.utils.report_export import measure_pdf_page_layout
+
+        # 1. NO_THRESHOLD_CROSSED
+        a_none, p_none = _make_sample_analysis(uuid.uuid4(), [])
+        a_none.predictions = p_none
+        ctx_none = build_deterministic_report_context(a_none)
+        rep_none = ReportResponse(
+            report_id=uuid.uuid4(),
+            analysis_id=a_none.id,
+            user_id=a_none.user_id,
+            report_title=REPORT_TITLE,
+            report_status="generated",
+            generation_mode="llm_assisted",
+            model_name="Qwen2.5-1.5B-Instruct (Q4_K_M)",
+            clinical_context_summary=ctx_none.clinical_context_summary,
+            findings_section="None of the evaluated thoracic categories crossed configured operating thresholds.",
+            impression_section="Preliminary non-diagnostic screening shows no threshold crossings; clinician review remains required.",
+            positive_findings=ctx_none.positive_findings,
+            predictions_snapshot=[DiseasePredictionSchema(**i) for i in ctx_none.predictions_snapshot],
+            gradcam_summary=ctx_none.gradcam_summary,
+            limitations_section=ctx_none.limitations_section,
+            disclaimer=ctx_none.disclaimer,
+            full_report_text="None report",
+            validation_passed=True,
+            validation_notes=["Validated"],
+            generation_time_ms=8500.0,
+            prompt_tokens=180,
+            completion_tokens=40,
+            created_at=datetime.now(timezone.utc),
+            classification_status=ctx_none.classification_status,
+            operating_profile=ctx_none.operating_profile,
+            operating_profile_label=ctx_none.operating_profile_label,
+            borderline_findings=ctx_none.borderline_findings,
+            final_result_summary=ctx_none.final_result_summary,
+            conclusion_section=ctx_none.conclusion_section,
+        )
+
+        # 2. BORDERLINE
+        a_bord, p_bord = _make_sample_analysis(uuid.uuid4(), [])
+        for pred in p_bord:
+            if pred.disease_name == "Infiltration":
+                pred.prediction_score = 0.51
+        a_bord.predictions = p_bord
+        ctx_bord = build_deterministic_report_context(a_bord)
+        rep_bord = self._build_report_response(
+            findings_text="No category crossed threshold; Infiltration fell near its operating threshold.",
+            impression_text="Preliminary borderline screening notes near-threshold Infiltration requiring careful review.",
+            positives=[],
+        )
+        rep_bord = rep_bord.model_copy(
+            update={
+                "predictions_snapshot": [
+                    DiseasePredictionSchema(**i) for i in ctx_bord.predictions_snapshot
+                ],
+                "clinical_context_summary": ctx_bord.clinical_context_summary,
+                "gradcam_summary": ctx_bord.gradcam_summary,
+                "classification_status": "BORDERLINE",
+                "borderline_findings": ["Infiltration"],
+                "final_result_summary": ctx_bord.final_result_summary,
+                "conclusion_section": ctx_bord.conclusion_section,
+            }
+        )
+
+        # 3. DISEASE_PREDICTED
+        a_pos, p_pos = _make_sample_analysis(uuid.uuid4(), ["Effusion", "Cardiomegaly"])
+        a_pos.predictions = p_pos
+        ctx_pos = build_deterministic_report_context(a_pos)
+        rep_pos = self._build_report_response(
+            findings_text="Automated screening flagged Effusion and Cardiomegaly above model thresholds.",
+            impression_text="Non-diagnostic preliminary AI-assisted draft highlights Effusion and Cardiomegaly pending clinician review.",
+            positives=["Effusion", "Cardiomegaly"],
+        ).model_copy(
+            update={
+                "clinical_context_summary": ctx_pos.clinical_context_summary,
+                "classification_status": "DISEASE_PREDICTED",
+                "final_result_summary": ctx_pos.final_result_summary,
+                "conclusion_section": ctx_pos.conclusion_section,
+            }
+        )
+
+        for label, rep in (
+            ("NO_THRESHOLD_CROSSED", rep_none),
+            ("BORDERLINE", rep_bord),
+            ("DISEASE_PREDICTED", rep_pos),
+        ):
+            pdf_bytes, page_count, utilization = measure_pdf_page_layout(rep)
+            self._assert_single_a4_page(pdf_bytes)
+            self.assertEqual(page_count, 1, msg=f"{label} exceeded 1 page: {page_count}")
+            self.assertGreaterEqual(
+                utilization,
+                0.93,
+                msg=f"{label} utilization too low: {utilization:.3f}",
+            )
+            self.assertLessEqual(
+                utilization,
+                0.995,
+                msg=f"{label} utilization too tight: {utilization:.3f}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

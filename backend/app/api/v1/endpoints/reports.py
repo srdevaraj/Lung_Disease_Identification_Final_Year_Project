@@ -52,10 +52,12 @@ def generate_report(
 ) -> ReportResponse:
     """Generate and persist a preliminary radiology draft report for `analysis_id`."""
     force_regenerate = payload.force_regenerate if payload is not None else True
+    quality_warnings = payload.quality_warnings if payload is not None else []
     return report_service.generate_report(
         analysis_id=analysis_id,
         user_id=current_user.id,
         force_regenerate=force_regenerate,
+        quality_warnings=quality_warnings,
     )
 
 

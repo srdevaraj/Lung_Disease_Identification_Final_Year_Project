@@ -90,11 +90,14 @@ function triggerBrowserBlobDownload(blob, filename) {
 
 export async function generateReport(
   analysisId,
-  { forceRegenerate = true, signal } = {}
+  { forceRegenerate = true, qualityWarnings = [], signal } = {}
 ) {
   const response = await apiClient.post(
     `/reports/generate/${encodeURIComponent(analysisId)}`,
-    { force_regenerate: forceRegenerate },
+    {
+      force_regenerate: forceRegenerate,
+      quality_warnings: Array.isArray(qualityWarnings) ? qualityWarnings : [],
+    },
     {
       signal,
       timeout: REPORT_GENERATION_TIMEOUT_MS,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 import uuid
 
+from app.core.config import get_settings
 from app.core.exceptions import AnalysisNotFoundError, ReportNotFoundError
 from app.core.logging import get_logger
 from app.models.generated_report import GeneratedReport
@@ -23,14 +24,33 @@ from app.services.report_grounding import (
     assemble_full_report_text,
     build_deterministic_fallback_narrative,
     build_deterministic_report_context,
+    build_final_result_and_conclusion,
     validate_llm_narrative,
 )
 
 logger = get_logger("app.services.report")
 
 
+def _extract_full_text_section(full_text: str, heading: str, next_heading: str) -> str:
+    """Extract an optional section stored inside `full_report_text` cleanly."""
+    if not full_text:
+        return ""
+    marker = f"\n{heading}\n{'-' * len(heading)}\n"
+    idx = full_text.find(marker)
+    if idx == -1:
+        return ""
+    start = idx + len(marker)
+    end_marker = f"\n\n{next_heading}\n{'-' * len(next_heading)}\n"
+    end_idx = full_text.find(end_marker, start)
+    if end_idx == -1:
+        return full_text[start:].strip()
+    return full_text[start:end_idx].strip()
+
+
 def _to_report_response(record: GeneratedReport) -> ReportResponse:
     """Map a persisted GeneratedReport ORM row into the API response schema."""
+    margin = float(get_settings().near_threshold_margin)
+    raw_snapshot = list(record.predictions_snapshot or [])
     predictions = [
         DiseasePredictionSchema(
             disease_name=str(item["disease_name"]),
@@ -38,9 +58,29 @@ def _to_report_response(record: GeneratedReport) -> ReportResponse:
             threshold=float(item["threshold"]),
             predicted=bool(item["predicted"]),
             status=str(item["status"]),
+            near_threshold=(
+                bool(item.get("near_threshold", False))
+                or (
+                    not bool(item["predicted"])
+                    and 0.0 < (float(item["threshold"]) - float(item["probability"])) <= margin
+                )
+            ),
+            distance_from_threshold=round(
+                float(item["probability"]) - float(item["threshold"]), 6
+            ),
         )
-        for item in (record.predictions_snapshot or [])
+        for item in raw_snapshot
     ]
+    unified = build_final_result_and_conclusion(
+        predictions_snapshot=[p.model_dump() for p in predictions],
+        near_threshold_margin=margin,
+    )
+    persisted_final = _extract_full_text_section(
+        record.full_report_text or "", "FINAL RESULT", "CONCLUSION"
+    )
+    persisted_conclusion = _extract_full_text_section(
+        record.full_report_text or "", "CONCLUSION", "LIMITATIONS"
+    )
     return ReportResponse(
         report_id=record.id,
         analysis_id=record.analysis_id,
@@ -68,6 +108,12 @@ def _to_report_response(record: GeneratedReport) -> ReportResponse:
         prompt_tokens=record.prompt_tokens,
         completion_tokens=record.completion_tokens,
         created_at=record.created_at,
+        classification_status=unified.classification_status,
+        operating_profile=unified.operating_profile,
+        operating_profile_label=unified.operating_profile_label,
+        borderline_findings=unified.borderline_findings,
+        final_result_summary=persisted_final or unified.final_result_summary,
+        conclusion_section=persisted_conclusion or unified.conclusion_text,
     )
 
 
@@ -89,6 +135,7 @@ class ReportService:
         analysis_id: uuid.UUID,
         user_id: uuid.UUID,
         force_regenerate: bool = True,
+        quality_warnings: list[str] | None = None,
     ) -> ReportResponse:
         """Generate (or return cached) preliminary draft report for a user-owned analysis."""
         analysis = self._xray_repository.get_analysis_by_id(
@@ -109,7 +156,10 @@ class ReportService:
                 return _to_report_response(existing)
 
         started = time.perf_counter()
-        context = build_deterministic_report_context(analysis)
+        context = build_deterministic_report_context(
+            analysis,
+            quality_warnings=quality_warnings,
+        )
         llm_result = self._generator.generate_narrative(context.llm_input_payload)
 
         validation = (

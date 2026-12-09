@@ -68,6 +68,8 @@ class ClassificationResponseSchema(BaseModel):
     top_ranked_findings: list[TopRankedFindingSchema] = Field(default_factory=list)
     operating_profile: str = "official_baseline"
     operating_profile_label: str = "Official Baseline Profile"
+    final_result_summary: str = ""
+    conclusion_text: str = ""
     disclaimer: str = NON_DIAGNOSTIC_DISCLAIMER
 
 

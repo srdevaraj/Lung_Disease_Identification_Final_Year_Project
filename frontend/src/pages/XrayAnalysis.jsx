@@ -144,6 +144,7 @@ export default function XrayAnalysis() {
           <ReportWorkspace
             analysisId={analysisResult.analysis_id}
             autoLoadExisting={false}
+            qualityWarnings={analysisResult.image?.quality_warnings || []}
           />
         )}
       </div>

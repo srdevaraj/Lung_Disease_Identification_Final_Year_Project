@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, ExternalLink, Info, PlusCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ExternalLink,
+  Info,
+  PlusCircle,
+} from "lucide-react";
 import MedicalDisclaimer from "../common/MedicalDisclaimer";
 import StatusBadge from "../common/StatusBadge";
 import {
@@ -14,6 +21,47 @@ import {
 } from "../../utils/formatters";
 import "./XrayWorkspace.css";
 
+function buildClientFallbackFinalResult(classification, classificationStatus) {
+  if (classification?.final_result_summary) {
+    return classification.final_result_summary;
+  }
+  const profileLabel =
+    classification?.operating_profile_label || "Official Baseline Profile";
+  const positive = classification?.positive_findings || [];
+  const borderline = classification?.borderline_findings || [];
+  const total = classification?.predictions?.length || 14;
+
+  if (classificationStatus === "DISEASE_PREDICTED") {
+    return `DISEASE_PREDICTED (${profileLabel}): ${positive.length} of ${total} evaluated categories crossed threshold (${positive.map(formatDiseaseLabel).join(", ")}).`;
+  }
+  if (classificationStatus === "BORDERLINE") {
+    return `BORDERLINE (${profileLabel}): 0 of ${total} categories crossed threshold; ${borderline.length} category(s) fell within the near-threshold review margin (${borderline.map(formatDiseaseLabel).join(", ")}).`;
+  }
+  return `NO_THRESHOLD_CROSSED (${profileLabel}): None of the ${total} evaluated thoracic categories crossed threshold or fell within the near-threshold review margin.`;
+}
+
+function buildClientFallbackConclusion(classification, classificationStatus, qualityWarnings) {
+  if (classification?.conclusion_text) {
+    return classification.conclusion_text;
+  }
+  const profileLabel =
+    classification?.operating_profile_label || "Official Baseline Profile";
+  const positive = classification?.positive_findings || [];
+  const borderline = classification?.borderline_findings || [];
+  const qualityClause =
+    qualityWarnings.length > 0
+      ? ` Image quality / polarity notice(s): ${qualityWarnings.join("; ")}.`
+      : " Automated input preprocessing completed without image-quality or polarity warnings.";
+
+  if (classificationStatus === "DISEASE_PREDICTED") {
+    return `Overall automated outcome is DISEASE_PREDICTED under ${profileLabel} (${positive.map(formatDiseaseLabel).join(", ")}). Predictions represent screening probabilities rather than confirmed medical diagnoses.${qualityClause} Review by a qualified healthcare professional is required.`;
+  }
+  if (classificationStatus === "BORDERLINE") {
+    return `Overall automated outcome is BORDERLINE under ${profileLabel} (${borderline.map(formatDiseaseLabel).join(", ")} near threshold without crossing it).${qualityClause} Careful clinician review of the full diagnostic radiograph is required.`;
+  }
+  return `Overall automated outcome is NO_THRESHOLD_CROSSED under ${profileLabel}. Below-threshold scores do not confirm a medically normal radiograph.${qualityClause} Independent clinical review remains required.`;
+}
+
 export default function AnalysisResultsView({
   analysis,
   originalPreviewUrl = null,
@@ -26,49 +74,61 @@ export default function AnalysisResultsView({
   const hasHeatmap = Boolean(gradcam?.generated && gradcam?.heatmap_png_base64);
   const hasOverlay = Boolean(gradcam?.generated && gradcam?.overlay_png_base64);
 
-  const initialMode = hasOverlay ? "overlay" : hasOriginal ? "original" : "unavailable";
-  const [viewMode, setViewMode] = useState(initialMode);
+  const initialCamMode = hasOverlay ? "overlay" : hasHeatmap ? "heatmap" : "unavailable";
+  const [camViewMode, setCamViewMode] = useState(initialCamMode);
 
-  const activeMode =
-    viewMode === "overlay" && hasOverlay
+  const activeCamMode =
+    camViewMode === "overlay" && hasOverlay
       ? "overlay"
-      : viewMode === "heatmap" && hasHeatmap
+      : camViewMode === "heatmap" && hasHeatmap
         ? "heatmap"
-        : viewMode === "original" && hasOriginal
-          ? "original"
-          : hasOverlay
-            ? "overlay"
-            : hasOriginal
-              ? "original"
-              : hasHeatmap
-                ? "heatmap"
-                : "unavailable";
+        : hasOverlay
+          ? "overlay"
+          : hasHeatmap
+            ? "heatmap"
+            : "unavailable";
 
-  const activeImageSrc =
-    activeMode === "overlay"
+  const activeCamSrc =
+    activeCamMode === "overlay"
       ? `data:${gradcam.image_mime_type || "image/png"};base64,${gradcam.overlay_png_base64}`
-      : activeMode === "heatmap"
+      : activeCamMode === "heatmap"
         ? `data:${gradcam.image_mime_type || "image/png"};base64,${gradcam.heatmap_png_base64}`
-        : activeMode === "original"
-          ? originalPreviewUrl
-          : null;
+        : null;
 
-  const positiveCount = classification?.positive_findings?.length ?? 0;
-  const borderlineCount = classification?.borderline_findings?.length ?? 0;
+  const positiveFindings = classification?.positive_findings || [];
+  const borderlineFindings = classification?.borderline_findings || [];
+  const positiveCount = positiveFindings.length;
+  const borderlineCount = borderlineFindings.length;
   const classificationStatus =
     classification?.classification_status ||
-    (positiveCount > 0 ? "DISEASE_PREDICTED" : borderlineCount > 0 ? "BORDERLINE" : "NO_THRESHOLD_CROSSED");
+    (positiveCount > 0
+      ? "DISEASE_PREDICTED"
+      : borderlineCount > 0
+        ? "BORDERLINE"
+        : "NO_THRESHOLD_CROSSED");
+
   const isPredicted = classificationStatus === "DISEASE_PREDICTED";
   const isBorderline = classificationStatus === "BORDERLINE";
   const topRanked = (classification?.top_ranked_findings || []).slice(0, 3);
   const qualityWarnings = image?.quality_warnings || [];
+  const marginPoints = Math.round((classification?.near_threshold_margin ?? 0.1) * 100);
 
   const statusBadgeVariant = isPredicted ? "warning" : isBorderline ? "accent" : "neutral";
   const statusBadgeLabel = isPredicted
-    ? `${positiveCount} Above Threshold`
+    ? `DISEASE_PREDICTED (${positiveCount} Above Threshold)`
     : isBorderline
-      ? "Borderline / Near-Threshold"
-      : "No Threshold Crossed";
+      ? `BORDERLINE (${borderlineCount} Near Threshold)`
+      : "NO_THRESHOLD_CROSSED";
+
+  const finalResultText = buildClientFallbackFinalResult(
+    classification,
+    classificationStatus
+  );
+  const conclusionText = buildClientFallbackConclusion(
+    classification,
+    classificationStatus,
+    qualityWarnings
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
@@ -76,7 +136,14 @@ export default function AnalysisResultsView({
       <div className="results-header-bar">
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            <h2 style={{ margin: 0, fontSize: "20px", fontWeight: 600, color: "var(--color-primary)" }}>
+            <h2
+              style={{
+                margin: 0,
+                fontSize: "20px",
+                fontWeight: 600,
+                color: "var(--color-primary)",
+              }}
+            >
               {image?.filename || "Chest X-ray Analysis"}
             </h2>
             <StatusBadge variant={analysis.status === "completed" ? "success" : "neutral"}>
@@ -85,7 +152,11 @@ export default function AnalysisResultsView({
           </div>
           <div
             className="mono"
-            style={{ marginTop: "4px", fontSize: "12.5px", color: "var(--color-text-secondary)" }}
+            style={{
+              marginTop: "4px",
+              fontSize: "12.5px",
+              color: "var(--color-text-secondary)",
+            }}
           >
             ID: {analysis.analysis_id} · {formatDateTime(analysis.created_at)}
           </div>
@@ -117,391 +188,550 @@ export default function AnalysisResultsView({
         </div>
       </div>
 
-      {/* Summary Strip */}
-      <section className="results-summary-strip" aria-label="Inference summary">
-        <div className="summary-cell">
-          <div className="meta-kv-label">Classification State</div>
-          <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <StatusBadge variant={statusBadgeVariant}>{statusBadgeLabel}</StatusBadge>
-            <span style={{ fontSize: "12px", color: "var(--color-text-secondary)" }} className="tabular">
-              {positiveCount} / {classification.predictions.length} above
-              {isBorderline ? ` · ${borderlineCount} near` : ""}
+      {/* 1. Uploaded X-ray Image */}
+      <section className="panel" aria-labelledby="section-uploaded-xray">
+        <div className="panel-header">
+          <div>
+            <h3 id="section-uploaded-xray" className="section-title">
+              1. Uploaded X-ray Image
+            </h3>
+            <p className="section-subtitle">
+              {image.format} · {image.width} × {image.height} px · {formatBytes(image.size_bytes)}
+            </p>
+          </div>
+          {image?.original_mode && (
+            <span className="mono" style={{ fontSize: "12px", color: "var(--color-text-secondary)" }}>
+              {image.original_mode}
+              {image.bit_depth ? ` · ${image.bit_depth}-bit` : ""}
             </span>
-          </div>
+          )}
         </div>
 
-        <div className="summary-cell">
-          <div className="meta-kv-label">Operating Profile &amp; Device</div>
-          <div style={{ marginTop: "4px", fontSize: "13px", fontWeight: 500, color: "var(--color-primary)" }}>
-            {classification.operating_profile_label || "Official Baseline Profile"}
-          </div>
-          <div style={{ marginTop: "2px", fontSize: "12px", color: "var(--color-text-secondary)" }}>
-            {classification.ensemble_type} · {classification.device.toUpperCase()}
-          </div>
-        </div>
-
-        <div className="summary-cell">
-          <div className="meta-kv-label">Classification Time</div>
-          <div style={{ marginTop: "4px", fontSize: "15px", fontWeight: 600 }} className="tabular">
-            {formatDurationMs(classification.inference_time_ms)}
-          </div>
-        </div>
-
-        <div className="summary-cell">
-          <div className="meta-kv-label">Grad-CAM Target</div>
-          <div style={{ marginTop: "4px", fontSize: "13.5px", fontWeight: 500 }}>
-            {gradcam?.generated
-              ? `${formatDiseaseLabel(gradcam.disease_name)} (${gradcam.granularity === "ensemble" ? "Ensemble" : gradcam.model_name})`
-              : "Not generated"}
-          </div>
+        <div className="panel-body">
+          {hasOriginal ? (
+            <div className="preview-stage preview-stage--contained">
+              <img
+                src={originalPreviewUrl}
+                alt={`Original uploaded radiograph ${image.filename || ""}`}
+              />
+            </div>
+          ) : (
+            <div className="callout callout-info">
+              <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+              <div>
+                <strong>Original Image Payload Not Persisted:</strong>{" "}
+                {isPersistedRecordView
+                  ? "For patient data minimization, uploaded radiograph bytes are not stored in PostgreSQL and are available only during the live analysis session."
+                  : "Original radiograph preview is not available in this view."}
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
-      {/* Non-Diagnostic State Guidance & Upload Quality Safeguards */}
-      {isBorderline && (
-        <div className="callout callout-info" role="status">
-          <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+      {/* 2. Image Quality Information and Warnings */}
+      <section className="panel" aria-labelledby="section-image-quality">
+        <div className="panel-header">
           <div>
-            <strong>Borderline / Near-Threshold Result:</strong> Some predicted probabilities are close to their configured thresholds (within{" "}
-            {Math.round((classification.near_threshold_margin ?? 0.1) * 100)} percentage points). This result requires careful clinical review.
+            <h3 id="section-image-quality" className="section-title">
+              2. Image Quality &amp; Preprocessing Safeguards
+            </h3>
+            <p className="section-subtitle">
+              Input bit-depth handling, polarity verification, and automated quality inspection
+            </p>
           </div>
+          <StatusBadge variant={qualityWarnings.length > 0 ? "warning" : "success"}>
+            {qualityWarnings.length > 0
+              ? `${qualityWarnings.length} Quality Notice(s)`
+              : "No Quality Warnings"}
+          </StatusBadge>
         </div>
-      )}
 
-      {!isPredicted && !isBorderline && (
-        <div className="callout callout-info" role="status">
-          <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
-          <div>
-            <strong>No disease probability crossed the configured thresholds.</strong> Below-threshold screening probabilities do not confirm a medically normal radiograph and require review by a qualified clinician.
-          </div>
-        </div>
-      )}
-
-      {qualityWarnings.length > 0 && (
-        <div className="callout callout-warning" role="alert">
-          <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
-          <div>
-            <strong>Image Quality &amp; Polarity Notices:</strong>
-            <ul style={{ margin: "4px 0 0 18px", padding: 0 }}>
-              {qualityWarnings.map((warning, idx) => (
-                <li key={idx}>{warning}</li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
-
-      {/* Main Workspace: Image Viewer + 14-Class Findings */}
-      <div className="results-workspace-grid">
-        {/* A. Image & Explainability Viewer */}
-        <section className="panel">
-          <div className="panel-header">
+        <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+          <div className="results-meta-grid">
             <div>
-              <h3 className="section-title">Imaging &amp; Attention Viewer</h3>
-              <p className="section-subtitle">
-                {image.format} · {image.width} × {image.height} px · {formatBytes(image.size_bytes)}
-              </p>
+              <div className="meta-kv-label">Original Mode &amp; Depth</div>
+              <div className="meta-kv-val mono">
+                {image?.original_mode || image?.format || "—"}
+                {image?.bit_depth ? ` (${image.bit_depth}-bit)` : ""}
+              </div>
             </div>
-            {(hasOriginal || hasHeatmap || hasOverlay) && (
-              <div className="viewer-tabs" role="tablist" aria-label="Image view mode">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeMode === "original"}
-                  className={`viewer-tab ${activeMode === "original" ? "active" : ""}`}
-                  disabled={!hasOriginal}
-                  onClick={() => setViewMode("original")}
-                >
-                  Original
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeMode === "heatmap"}
-                  className={`viewer-tab ${activeMode === "heatmap" ? "active" : ""}`}
-                  disabled={!hasHeatmap}
-                  onClick={() => setViewMode("heatmap")}
-                >
-                  Heatmap
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeMode === "overlay"}
-                  className={`viewer-tab ${activeMode === "overlay" ? "active" : ""}`}
-                  disabled={!hasOverlay}
-                  onClick={() => setViewMode("overlay")}
-                >
-                  Overlay
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-            {activeImageSrc ? (
-              <>
-                <div className="preview-stage">
-                  <img
-                    src={activeImageSrc}
-                    alt={
-                      activeMode === "overlay"
-                        ? `Grad-CAM overlay for ${gradcam.disease_name}`
-                        : activeMode === "heatmap"
-                          ? `Grad-CAM heatmap for ${gradcam.disease_name}`
-                          : `Original uploaded radiograph ${image.filename || ""}`
-                    }
-                  />
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12.5px", color: "var(--color-text-secondary)", flexWrap: "wrap", gap: "8px" }}>
-                  <span>
-                    View:{" "}
-                    <strong style={{ color: "var(--color-text-primary)" }}>
-                      {activeMode === "overlay"
-                        ? `Grad-CAM Overlay (${formatDiseaseLabel(gradcam.disease_name)})`
-                        : activeMode === "heatmap"
-                          ? `Grad-CAM Heatmap (${formatDiseaseLabel(gradcam.disease_name)})`
-                          : "Original Uploaded X-ray"}
-                    </strong>
-                  </span>
-                  {gradcam?.colormap && activeMode !== "original" && (
-                    <span className="mono">{gradcam.colormap}</span>
-                  )}
-                </div>
-              </>
-            ) : (
-              <div className="callout callout-info">
-                <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
-                <div>
-                  <strong>Image Payloads Not Persisted:</strong>{" "}
-                  {isPersistedRecordView
-                    ? "For patient data minimization, uploaded X-ray bytes and Base64 Grad-CAM PNG images are not stored in PostgreSQL and are only displayed in the live analysis session."
-                    : "No image visualization is available for this record."}
-                </div>
-              </div>
-            )}
-
-            {gradcam && !gradcam.generated && gradcam.reason && (
-              <div className="callout callout-info">
-                <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
-                <div>{gradcam.reason}</div>
-              </div>
-            )}
-
-            {/* Model & Grad-CAM Technical Metadata */}
-            <div
-              style={{
-                paddingTop: "12px",
-                borderTop: "1px solid var(--color-border)",
-                display: "flex",
-                flexDirection: "column",
-                gap: "8px",
-                fontSize: "12.5px",
-              }}
-            >
-              <div>
-                <span style={{ color: "var(--color-text-secondary)" }}>Model: </span>
-                <span style={{ fontWeight: 500 }}>{classification.model_name}</span>
-              </div>
-              <div>
-                <span style={{ color: "var(--color-text-secondary)" }}>Architectures: </span>
-                <span className="mono">{classification.architectures.join(", ")}</span>
-              </div>
-              {(image?.original_mode || image?.polarity_status) && (
-                <div>
-                  <span style={{ color: "var(--color-text-secondary)" }}>Input Pipeline: </span>
-                  <span className="mono">
-                    {image.original_mode || "RGB"}
-                    {image.bit_depth ? ` · ${image.bit_depth}-bit` : ""}
-                    {image.polarity_status ? ` · ${formatPolarityStatus(image.polarity_status)}` : ""}
-                  </span>
-                </div>
-              )}
-              {gradcam?.generated && (
-                <>
-                  <div>
-                    <span style={{ color: "var(--color-text-secondary)" }}>Grad-CAM Processing: </span>
-                    <span className="tabular">{formatDurationMs(gradcam.processing_time_ms)}</span>
-                  </div>
-                  {gradcam.target_layers && Object.keys(gradcam.target_layers).length > 0 && (
-                    <div>
-                      <span style={{ color: "var(--color-text-secondary)" }}>Target Layers: </span>
-                      <span className="mono">
-                        {Object.entries(gradcam.target_layers)
-                          .map(([arch, layer]) => `${arch}:${layer}`)
-                          .join(" · ")}
-                      </span>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* B. 14-Class Classification Findings */}
-        <section className="panel">
-          <div className="panel-header">
             <div>
-              <h3 className="section-title">14-Class Classification Findings</h3>
-              <p className="section-subtitle">{classification.summary_message}</p>
+              <div className="meta-kv-label">Dimensions &amp; Resize</div>
+              <div className="meta-kv-val mono">
+                {image.width} × {image.height} px · {image?.resize_strategy || "direct_linear_224x224"}
+              </div>
             </div>
-            <StatusBadge variant={statusBadgeVariant}>{statusBadgeLabel}</StatusBadge>
+            <div>
+              <div className="meta-kv-label">Polarity Handling</div>
+              <div className="meta-kv-val">{formatPolarityStatus(image?.polarity_status)}</div>
+            </div>
           </div>
 
-          {topRanked.length > 0 && (
-            <div className="top-ranked-strip" aria-label="Top-ranked screening probabilities">
-              <div className="meta-kv-label" style={{ gridColumn: "1 / -1", marginBottom: "2px" }}>
-                Highest-Ranked Categories &amp; Distance to Operating Threshold
+          {qualityWarnings.length > 0 ? (
+            <div className="callout callout-warning" role="alert">
+              <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+              <div>
+                <strong>Image Quality &amp; Polarity Warnings:</strong>
+                <ul style={{ margin: "4px 0 0 18px", padding: 0 }}>
+                  {qualityWarnings.map((warning, idx) => (
+                    <li key={idx}>{warning}</li>
+                  ))}
+                </ul>
               </div>
-              {topRanked.map((entry) => (
-                <div key={entry.disease_name} className="top-ranked-item">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                    <span style={{ fontWeight: 600, fontSize: "13px", color: "var(--color-primary)" }}>
-                      {formatDiseaseLabel(entry.disease_name)}
-                    </span>
-                    <StatusBadge
-                      variant={entry.predicted ? "warning" : entry.near_threshold ? "accent" : "neutral"}
+            </div>
+          ) : (
+            <div className="callout callout-info" role="status">
+              <CheckCircle2 size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+              <div>
+                No extreme contrast loss, tiny-dimension distortion, exposure clipping, or polarity inversion warnings were flagged during preprocessing.
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 3. Prediction Probabilities and Classification Details */}
+      <section className="panel" aria-labelledby="section-predictions">
+        <div className="panel-header">
+          <div>
+            <h3 id="section-predictions" className="section-title">
+              3. Prediction Probabilities &amp; Classification Details
+            </h3>
+            <p className="section-subtitle">{classification.summary_message}</p>
+          </div>
+          <StatusBadge variant={statusBadgeVariant}>{statusBadgeLabel}</StatusBadge>
+        </div>
+
+        {topRanked.length > 0 && (
+          <div className="top-ranked-strip" aria-label="Top-ranked screening probabilities">
+            <div className="meta-kv-label" style={{ gridColumn: "1 / -1", marginBottom: "2px" }}>
+              Highest-Ranked Categories &amp; Margin to Threshold
+            </div>
+            {topRanked.map((entry) => (
+              <div key={entry.disease_name} className="top-ranked-item">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                  }}
+                >
+                  <span style={{ fontWeight: 600, fontSize: "13px", color: "var(--color-primary)" }}>
+                    {formatDiseaseLabel(entry.disease_name)}
+                  </span>
+                  <StatusBadge
+                    variant={entry.predicted ? "warning" : entry.near_threshold ? "accent" : "neutral"}
+                  >
+                    {formatProbabilityPercent(entry.probability)}
+                  </StatusBadge>
+                </div>
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: "11.5px",
+                    color: "var(--color-text-secondary)",
+                    marginTop: "4px",
+                  }}
+                >
+                  Thresh {formatProbabilityPercent(entry.threshold)} · Margin{" "}
+                  {formatDistancePoints(entry.distance_from_threshold)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="table-scroll findings-desktop-table">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Finding</th>
+                <th>Score vs. Threshold</th>
+                <th style={{ textAlign: "right" }}>Prob.</th>
+                <th style={{ textAlign: "right" }}>Threshold</th>
+                <th style={{ textAlign: "right" }}>Margin</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {classification.predictions.map((item) => {
+                const pct = Math.max(0, Math.min(100, item.probability * 100));
+                const threshPct = Math.max(0, Math.min(100, item.threshold * 100));
+                const dist =
+                  typeof item.distance_from_threshold === "number"
+                    ? item.distance_from_threshold
+                    : item.probability - item.threshold;
+                const isNear = Boolean(item.near_threshold);
+                return (
+                  <tr key={item.disease_name}>
+                    <td style={{ fontWeight: item.predicted || isNear ? 600 : 500 }}>
+                      {formatDiseaseLabel(item.disease_name)}
+                    </td>
+                    <td>
+                      <div
+                        className="prob-bar-track"
+                        aria-label={`${formatDiseaseLabel(item.disease_name)} probability ${pct.toFixed(1)}% against threshold ${threshPct.toFixed(0)}%`}
+                      >
+                        <div
+                          className={`prob-bar-fill ${item.predicted ? "above" : isNear ? "near" : "below"}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                        <div
+                          className="prob-threshold-marker"
+                          style={{ left: `${threshPct}%` }}
+                          title={`Operating threshold: ${threshPct.toFixed(0)}%`}
+                        />
+                      </div>
+                    </td>
+                    <td style={{ textAlign: "right", fontWeight: 500 }} className="mono">
+                      {formatProbabilityPercent(item.probability)}
+                    </td>
+                    <td
+                      style={{ textAlign: "right", color: "var(--color-text-secondary)" }}
+                      className="mono"
                     >
-                      {formatProbabilityPercent(entry.probability)}
-                    </StatusBadge>
-                  </div>
-                  <div className="mono" style={{ fontSize: "11.5px", color: "var(--color-text-secondary)", marginTop: "4px" }}>
-                    Thresh {formatProbabilityPercent(entry.threshold)} · Margin{" "}
-                    {formatDistancePoints(entry.distance_from_threshold)}
-                  </div>
+                      {formatProbabilityPercent(item.threshold)}
+                    </td>
+                    <td
+                      style={{ textAlign: "right", color: "var(--color-text-secondary)" }}
+                      className="mono"
+                    >
+                      {formatDistancePoints(dist)}
+                    </td>
+                    <td>
+                      <StatusBadge variant={item.predicted ? "warning" : isNear ? "accent" : "neutral"}>
+                        {item.predicted
+                          ? "Above Threshold"
+                          : isNear
+                            ? "Near Threshold"
+                            : "Below Threshold"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Mobile compact findings layout */}
+        <div className="findings-mobile-list">
+          {classification.predictions.map((item) => {
+            const pct = Math.max(0, Math.min(100, item.probability * 100));
+            const threshPct = Math.max(0, Math.min(100, item.threshold * 100));
+            const dist =
+              typeof item.distance_from_threshold === "number"
+                ? item.distance_from_threshold
+                : item.probability - item.threshold;
+            const isNear = Boolean(item.near_threshold);
+            return (
+              <div key={item.disease_name} className="finding-mobile-row">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                  }}
+                >
+                  <span style={{ fontWeight: item.predicted || isNear ? 600 : 500 }}>
+                    {formatDiseaseLabel(item.disease_name)}
+                  </span>
+                  <StatusBadge variant={item.predicted ? "warning" : isNear ? "accent" : "neutral"}>
+                    {item.predicted
+                      ? "Above Threshold"
+                      : isNear
+                        ? "Near Threshold"
+                        : "Below Threshold"}
+                  </StatusBadge>
                 </div>
+                <div className="prob-bar-track">
+                  <div
+                    className={`prob-bar-fill ${item.predicted ? "above" : isNear ? "near" : "below"}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                  <div className="prob-threshold-marker" style={{ left: `${threshPct}%` }} />
+                </div>
+                <div
+                  className="mono"
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    fontSize: "12px",
+                    color: "var(--color-text-secondary)",
+                    flexWrap: "wrap",
+                    gap: "6px",
+                  }}
+                >
+                  <span>Prob: {formatProbabilityPercent(item.probability)}</span>
+                  <span>Thresh: {formatProbabilityPercent(item.threshold)}</span>
+                  <span>Margin: {formatDistancePoints(dist)}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 4. Operating Profile and Threshold Information */}
+      <section className="panel" aria-labelledby="section-operating-profile">
+        <div className="panel-header">
+          <div>
+            <h3 id="section-operating-profile" className="section-title">
+              4. Operating Profile &amp; Threshold Information
+            </h3>
+            <p className="section-subtitle">
+              Decision-threshold configuration applied to the unmodified raw ensemble probabilities
+            </p>
+          </div>
+          <StatusBadge variant="neutral">
+            {classification.operating_profile || "official_baseline"}
+          </StatusBadge>
+        </div>
+
+        <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+          <div className="results-meta-grid">
+            <div>
+              <div className="meta-kv-label">Active Operating Profile</div>
+              <div className="meta-kv-val" style={{ fontWeight: 600, color: "var(--color-primary)" }}>
+                {classification.operating_profile_label || "Official Baseline Profile"}
+              </div>
+            </div>
+            <div>
+              <div className="meta-kv-label">Near-Threshold Margin</div>
+              <div className="meta-kv-val mono">
+                Within -{marginPoints}.0 pp below threshold
+              </div>
+            </div>
+            <div>
+              <div className="meta-kv-label">Decision Rule Outcomes</div>
+              <div className="meta-kv-val tabular">
+                {positiveCount} Above · {borderlineCount} Near ·{" "}
+                {Math.max(0, classification.predictions.length - positiveCount - borderlineCount)}{" "}
+                Below
+              </div>
+            </div>
+          </div>
+
+          <p style={{ margin: 0, fontSize: "13px", color: "var(--color-text-secondary)", lineHeight: 1.5 }}>
+            Operating thresholds convert continuous sigmoid probabilities into screening flags (Above Threshold) or review alerts (Near Threshold) without altering raw model predictions.
+          </p>
+        </div>
+      </section>
+
+      {/* 5. Grad-CAM Visualization (when available) */}
+      <section className="panel" aria-labelledby="section-gradcam">
+        <div className="panel-header">
+          <div>
+            <h3 id="section-gradcam" className="section-title">
+              5. Grad-CAM Explainability Visualization
+            </h3>
+            <p className="section-subtitle">
+              {gradcam?.generated
+                ? `Target finding: ${formatDiseaseLabel(gradcam.disease_name)} (${gradcam.granularity === "ensemble" ? "Ensemble Average" : gradcam.model_name})`
+                : "Class-logit spatial attention overlay status"}
+            </p>
+          </div>
+
+          {(hasOverlay || hasHeatmap) && (
+            <div className="viewer-tabs" role="tablist" aria-label="Grad-CAM view mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeCamMode === "overlay"}
+                className={`viewer-tab ${activeCamMode === "overlay" ? "active" : ""}`}
+                disabled={!hasOverlay}
+                onClick={() => setCamViewMode("overlay")}
+              >
+                Overlay
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeCamMode === "heatmap"}
+                className={`viewer-tab ${activeCamMode === "heatmap" ? "active" : ""}`}
+                disabled={!hasHeatmap}
+                onClick={() => setCamViewMode("heatmap")}
+              >
+                Heatmap
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          {activeCamSrc ? (
+            <>
+              <div className="preview-stage preview-stage--contained">
+                <img
+                  src={activeCamSrc}
+                  alt={
+                    activeCamMode === "overlay"
+                      ? `Grad-CAM overlay for ${gradcam.disease_name}`
+                      : `Grad-CAM heatmap for ${gradcam.disease_name}`
+                  }
+                />
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: "12.5px",
+                  color: "var(--color-text-secondary)",
+                  flexWrap: "wrap",
+                  gap: "8px",
+                }}
+              >
+                <span>
+                  View:{" "}
+                  <strong style={{ color: "var(--color-text-primary)" }}>
+                    {activeCamMode === "overlay"
+                      ? `Grad-CAM Overlay (${formatDiseaseLabel(gradcam.disease_name)})`
+                      : `Grad-CAM Heatmap (${formatDiseaseLabel(gradcam.disease_name)})`}
+                  </strong>
+                </span>
+                <span className="mono">
+                  {gradcam.colormap || "COLORMAP_JET"} ·{" "}
+                  {formatDurationMs(gradcam.processing_time_ms)}
+                </span>
+              </div>
+              {gradcam.target_layers && Object.keys(gradcam.target_layers).length > 0 && (
+                <div style={{ fontSize: "12.5px", color: "var(--color-text-secondary)" }}>
+                  Target Layers:{" "}
+                  <span className="mono">
+                    {Object.entries(gradcam.target_layers)
+                      .map(([arch, layer]) => `${arch}:${layer}`)
+                      .join(" · ")}
+                  </span>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="callout callout-info">
+              <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+              <div>
+                <strong>Grad-CAM Unavailable:</strong>{" "}
+                {gradcam?.reason ||
+                  (isPersistedRecordView
+                    ? "Grad-CAM PNG overlays are not stored in PostgreSQL; rerun live analysis to view heatmaps."
+                    : "Grad-CAM visualization was not generated for this analysis.")}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 6. Other Existing Analysis Details & Disclaimers */}
+      <section className="panel" aria-labelledby="section-analysis-details">
+        <div className="panel-header">
+          <div>
+            <h3 id="section-analysis-details" className="section-title">
+              6. Technical Analysis Details
+            </h3>
+            <p className="section-subtitle">Model ensemble architecture, runtime execution, and safety boundaries</p>
+          </div>
+        </div>
+        <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          <div className="results-meta-grid">
+            <div>
+              <div className="meta-kv-label">Model Ensemble</div>
+              <div className="meta-kv-val">{classification.model_name}</div>
+            </div>
+            <div>
+              <div className="meta-kv-label">Architectures &amp; Averaging</div>
+              <div className="meta-kv-val mono">
+                {classification.architectures.join(", ")} · {classification.ensemble_type}
+              </div>
+            </div>
+            <div>
+              <div className="meta-kv-label">Execution &amp; Latency</div>
+              <div className="meta-kv-val mono">
+                {classification.device.toUpperCase()} ·{" "}
+                {formatDurationMs(classification.inference_time_ms)}
+              </div>
+            </div>
+          </div>
+
+          <MedicalDisclaimer showGradcamNote={Boolean(gradcam?.generated || gradcam?.requested)} />
+        </div>
+      </section>
+
+      {/* 7. FINAL RESULT */}
+      <section
+        className={`panel final-result-panel final-result-panel--${isPredicted ? "warning" : isBorderline ? "accent" : "neutral"}`}
+        aria-labelledby="section-final-result"
+      >
+        <div className="panel-header">
+          <div>
+            <h3 id="section-final-result" className="section-title">
+              7. Final Result
+            </h3>
+            <p className="section-subtitle">
+              Overall automated classification status and relevant screening findings
+            </p>
+          </div>
+          <StatusBadge variant={statusBadgeVariant}>{classificationStatus}</StatusBadge>
+        </div>
+
+        <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+          {(positiveFindings.length > 0 || borderlineFindings.length > 0) && (
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              {positiveFindings.map((disease) => (
+                <StatusBadge key={`pos-${disease}`} variant="warning">
+                  Predicted: {formatDiseaseLabel(disease)}
+                </StatusBadge>
+              ))}
+              {borderlineFindings.map((disease) => (
+                <StatusBadge key={`near-${disease}`} variant="accent">
+                  Near Threshold: {formatDiseaseLabel(disease)}
+                </StatusBadge>
               ))}
             </div>
           )}
 
-          <div className="table-scroll findings-desktop-table">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Finding</th>
-                  <th>Score vs. Threshold</th>
-                  <th style={{ textAlign: "right" }}>Prob.</th>
-                  <th style={{ textAlign: "right" }}>Threshold</th>
-                  <th style={{ textAlign: "right" }}>Margin</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {classification.predictions.map((item) => {
-                  const pct = Math.max(0, Math.min(100, item.probability * 100));
-                  const threshPct = Math.max(0, Math.min(100, item.threshold * 100));
-                  const dist =
-                    typeof item.distance_from_threshold === "number"
-                      ? item.distance_from_threshold
-                      : item.probability - item.threshold;
-                  const isNear = Boolean(item.near_threshold);
-                  return (
-                    <tr key={item.disease_name}>
-                      <td style={{ fontWeight: item.predicted || isNear ? 600 : 500 }}>
-                        {formatDiseaseLabel(item.disease_name)}
-                      </td>
-                      <td>
-                        <div
-                          className="prob-bar-track"
-                          aria-label={`${formatDiseaseLabel(item.disease_name)} probability ${pct.toFixed(1)}% against threshold ${threshPct.toFixed(0)}%`}
-                        >
-                          <div
-                            className={`prob-bar-fill ${item.predicted ? "above" : isNear ? "near" : "below"}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                          <div
-                            className="prob-threshold-marker"
-                            style={{ left: `${threshPct}%` }}
-                            title={`Operating threshold: ${threshPct.toFixed(0)}%`}
-                          />
-                        </div>
-                      </td>
-                      <td style={{ textAlign: "right", fontWeight: 500 }} className="mono">
-                        {formatProbabilityPercent(item.probability)}
-                      </td>
-                      <td
-                        style={{ textAlign: "right", color: "var(--color-text-secondary)" }}
-                        className="mono"
-                      >
-                        {formatProbabilityPercent(item.threshold)}
-                      </td>
-                      <td
-                        style={{ textAlign: "right", color: "var(--color-text-secondary)" }}
-                        className="mono"
-                      >
-                        {formatDistancePoints(dist)}
-                      </td>
-                      <td>
-                        <StatusBadge variant={item.predicted ? "warning" : isNear ? "accent" : "neutral"}>
-                          {item.predicted
-                            ? "Above Threshold"
-                            : isNear
-                              ? "Near Threshold"
-                              : "Below Threshold"}
-                        </StatusBadge>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <p
+            style={{
+              margin: 0,
+              fontSize: "14.5px",
+              lineHeight: 1.65,
+              fontWeight: 500,
+              color: "var(--color-text-primary)",
+            }}
+          >
+            {finalResultText}
+          </p>
+        </div>
+      </section>
 
-          {/* Mobile compact findings layout */}
-          <div className="findings-mobile-list">
-            {classification.predictions.map((item) => {
-              const pct = Math.max(0, Math.min(100, item.probability * 100));
-              const threshPct = Math.max(0, Math.min(100, item.threshold * 100));
-              const dist =
-                typeof item.distance_from_threshold === "number"
-                  ? item.distance_from_threshold
-                  : item.probability - item.threshold;
-              const isNear = Boolean(item.near_threshold);
-              return (
-                <div key={item.disease_name} className="finding-mobile-row">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                    <span style={{ fontWeight: item.predicted || isNear ? 600 : 500 }}>
-                      {formatDiseaseLabel(item.disease_name)}
-                    </span>
-                    <StatusBadge variant={item.predicted ? "warning" : isNear ? "accent" : "neutral"}>
-                      {item.predicted
-                        ? "Above Threshold"
-                        : isNear
-                          ? "Near Threshold"
-                          : "Below Threshold"}
-                    </StatusBadge>
-                  </div>
-                  <div className="prob-bar-track">
-                    <div
-                      className={`prob-bar-fill ${item.predicted ? "above" : isNear ? "near" : "below"}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                    <div className="prob-threshold-marker" style={{ left: `${threshPct}%` }} />
-                  </div>
-                  <div
-                    className="mono"
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: "12px",
-                      color: "var(--color-text-secondary)",
-                      flexWrap: "wrap",
-                      gap: "6px",
-                    }}
-                  >
-                    <span>Prob: {formatProbabilityPercent(item.probability)}</span>
-                    <span>Thresh: {formatProbabilityPercent(item.threshold)}</span>
-                    <span>Margin: {formatDistancePoints(dist)}</span>
-                  </div>
-                </div>
-              );
-            })}
+      {/* 8. CONCLUSION (Immediately Below Final Result) */}
+      <section className="panel conclusion-panel" aria-labelledby="section-conclusion">
+        <div className="panel-header">
+          <div>
+            <h3 id="section-conclusion" className="section-title">
+              8. Conclusion
+            </h3>
+            <p className="section-subtitle">
+              Decision-support interpretation grounded strictly in model outputs and safeguards
+            </p>
           </div>
-        </section>
-      </div>
+          <StatusBadge variant="neutral">Non-Diagnostic AI Support</StatusBadge>
+        </div>
 
-      <MedicalDisclaimer showGradcamNote={Boolean(gradcam?.generated || gradcam?.requested)} />
+        <div className="panel-body">
+          <p
+            style={{
+              margin: 0,
+              fontSize: "14px",
+              lineHeight: 1.7,
+              color: "var(--color-text-primary)",
+            }}
+          >
+            {conclusionText}
+          </p>
+        </div>
+      </section>
     </div>
   );
 }

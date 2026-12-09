@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.models.xray_analysis import XrayAnalysis
 
 REPORT_TITLE = "AI-Assisted Chest X-Ray Preliminary Draft Report"
@@ -102,6 +102,19 @@ FALSE_NORMAL_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 @dataclass(frozen=True)
+class FinalResultAndConclusion:
+    """Unified code-validated Final Result and Conclusion shared by UI and PDF export."""
+
+    classification_status: str
+    final_result_label: str
+    final_result_summary: str
+    conclusion_text: str
+    operating_profile: str
+    operating_profile_label: str
+    borderline_findings: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class DeterministicReportContext:
     """Code-computed clinical, quantitative, and limitation context for an analysis."""
 
@@ -116,6 +129,10 @@ class DeterministicReportContext:
     borderline_findings: list[str] = field(default_factory=list)
     classification_status: str = "NO_THRESHOLD_CROSSED"
     near_threshold_margin: float = 0.10
+    operating_profile: str = "official_baseline"
+    operating_profile_label: str = "Official Baseline Profile"
+    final_result_summary: str = ""
+    conclusion_section: str = ""
 
 
 @dataclass(frozen=True)
@@ -131,6 +148,196 @@ class ValidationOutcome:
 def format_disease_label(disease_name: str) -> str:
     """Format canonical underscore disease names cleanly for prose."""
     return disease_name.replace("_", " ")
+
+
+def infer_operating_profile_from_thresholds(
+    thresholds_by_disease: dict[str, float],
+    settings: Settings | None = None,
+) -> tuple[str, str]:
+    """Infer whether predictions used the validated screening profile or official baseline."""
+    import json
+
+    cfg = settings or get_settings()
+    screening_path = cfg.cura_screening_profile_path
+    if screening_path.is_file():
+        try:
+            payload = json.loads(screening_path.read_text(encoding="utf-8"))
+            scr_thresh = payload.get("thresholds") or {}
+            if (
+                abs(
+                    float(thresholds_by_disease.get("Cardiomegaly", -1.0))
+                    - float(scr_thresh.get("Cardiomegaly", -2.0))
+                )
+                < 1e-6
+                and abs(
+                    float(thresholds_by_disease.get("Atelectasis", -1.0))
+                    - float(scr_thresh.get("Atelectasis", -2.0))
+                )
+                < 1e-6
+            ):
+                return (
+                    "validated_screening_v1",
+                    str(payload.get("profile_name") or "Validated Screening Profile (High Sensitivity)"),
+                )
+        except Exception:
+            pass
+    return "official_baseline", "Official Baseline Profile"
+
+
+def build_final_result_and_conclusion(
+    predictions_snapshot: list[dict[str, Any]],
+    operating_profile: str | None = None,
+    operating_profile_label: str | None = None,
+    near_threshold_margin: float = 0.10,
+    quality_warnings: list[str] | None = None,
+) -> FinalResultAndConclusion:
+    """Build deterministic, non-diagnostic Final Result and Conclusion shared by UI and PDF."""
+    thresholds_map = {
+        str(item["disease_name"]): float(item["threshold"])
+        for item in predictions_snapshot
+        if "disease_name" in item and "threshold" in item
+    }
+    if not operating_profile or not operating_profile_label:
+        inferred_id, inferred_label = infer_operating_profile_from_thresholds(thresholds_map)
+        resolved_profile = operating_profile or inferred_id
+        resolved_label = operating_profile_label or inferred_label
+    else:
+        resolved_profile = operating_profile
+        resolved_label = operating_profile_label
+
+    sorted_preds = sorted(
+        predictions_snapshot,
+        key=lambda item: float(item["probability"]),
+        reverse=True,
+    )
+    total = len(sorted_preds)
+    positive_items: list[dict[str, Any]] = []
+    borderline_items: list[dict[str, Any]] = []
+
+    for item in sorted_preds:
+        prob = float(item["probability"])
+        thresh = float(item["threshold"])
+        predicted = bool(item["predicted"])
+        is_near = (not predicted) and (
+            bool(item.get("near_threshold", False))
+            or 0.0 < (thresh - prob) <= near_threshold_margin
+        )
+        if predicted:
+            positive_items.append(item)
+        elif is_near:
+            borderline_items.append(item)
+
+    borderline_names = [str(item["disease_name"]) for item in borderline_items]
+    margin_pct = int(round(near_threshold_margin * 100))
+
+    if positive_items:
+        cls_status = "DISEASE_PREDICTED"
+        result_label = "DISEASE_PREDICTED — Threshold-Crossed Model Predictions"
+        pos_detail = ", ".join(
+            f"{format_disease_label(str(item['disease_name']))} "
+            f"({float(item['probability']) * 100:.1f}% >= {float(item['threshold']) * 100:.0f}%)"
+            for item in positive_items
+        )
+        pos_plain = ", ".join(format_disease_label(str(item["disease_name"])) for item in positive_items)
+        if borderline_items:
+            near_detail = ", ".join(
+                f"{format_disease_label(str(item['disease_name']))} ({float(item['probability']) * 100:.1f}%)"
+                for item in borderline_items
+            )
+            near_plain = ", ".join(
+                format_disease_label(str(item["disease_name"])) for item in borderline_items
+            )
+            final_summary = (
+                f"DISEASE_PREDICTED ({resolved_label}): {len(positive_items)} of {total} evaluated "
+                f"categories crossed threshold ({pos_detail}); {len(borderline_items)} additional "
+                f"category(s) fell within the {margin_pct} percentage-point near-threshold margin ({near_detail})."
+            )
+            near_sentence = (
+                f" Additional near-threshold score(s) without threshold crossing were observed for {near_plain}."
+            )
+        else:
+            final_summary = (
+                f"DISEASE_PREDICTED ({resolved_label}): {len(positive_items)} of {total} evaluated "
+                f"categories crossed their operating threshold(s): {pos_detail}."
+            )
+            near_sentence = ""
+
+        conclusion_body = (
+            f"Overall automated outcome is DISEASE_PREDICTED under {resolved_label}, with "
+            f"threshold-crossing screening predictions for {pos_plain}.{near_sentence} "
+            "These outputs represent automated neural-network screening probabilities rather than "
+            "confirmed medical diagnoses."
+        )
+    elif borderline_items:
+        cls_status = "BORDERLINE"
+        result_label = "BORDERLINE — Near-Threshold Findings Detected"
+        near_detail = ", ".join(
+            f"{format_disease_label(str(item['disease_name']))} "
+            f"({float(item['probability']) * 100:.1f}% vs. {float(item['threshold']) * 100:.0f}% threshold)"
+            for item in borderline_items
+        )
+        near_plain = ", ".join(format_disease_label(str(item["disease_name"])) for item in borderline_items)
+        final_summary = (
+            f"BORDERLINE ({resolved_label}): 0 of {total} categories crossed threshold; "
+            f"{len(borderline_items)} near-threshold category(s) fell within {margin_pct} percentage "
+            f"points of threshold: {near_detail}."
+        )
+        conclusion_body = (
+            f"Overall automated outcome is BORDERLINE under {resolved_label}. No category crossed "
+            f"its operating threshold, but {near_plain} scored close to threshold within the "
+            "decision-support review margin. Borderline scores are neither positive diagnoses nor "
+            "negative exclusions and require careful clinical inspection."
+        )
+    else:
+        cls_status = "NO_THRESHOLD_CROSSED"
+        result_label = "NO_THRESHOLD_CROSSED — No Finding Crossed Operating Thresholds"
+        if sorted_preds:
+            top = sorted_preds[0]
+            top_clause = (
+                f" Highest score: {format_disease_label(str(top['disease_name']))} at "
+                f"{float(top['probability']) * 100:.1f}% (threshold {float(top['threshold']) * 100:.0f}%)."
+            )
+        else:
+            top_clause = ""
+        final_summary = (
+            f"NO_THRESHOLD_CROSSED ({resolved_label}): None of the {total} evaluated thoracic "
+            f"categories crossed their configured threshold or fell within the {margin_pct} "
+            f"percentage-point borderline margin.{top_clause}"
+        )
+        conclusion_body = (
+            f"Overall automated outcome is NO_THRESHOLD_CROSSED under {resolved_label}. None of the "
+            f"{total} evaluated thoracic categories crossed threshold or entered the near-threshold "
+            "borderline margin. Below-threshold probabilities do not confirm that the radiograph is "
+            "definitely normal and do not rule out underlying pathology."
+        )
+
+    cleaned_warnings = [str(w).strip().rstrip(".") for w in (quality_warnings or []) if str(w).strip()]
+    if cleaned_warnings:
+        quality_sentence = (
+            " Image quality / polarity notice(s) noted during preprocessing: "
+            + "; ".join(cleaned_warnings)
+            + "."
+        )
+    else:
+        quality_sentence = (
+            " Automated input preprocessing completed without image-quality or polarity warnings; "
+            "no clinical symptoms, demographics, or prior exams were available."
+        )
+
+    closing_sentence = (
+        " This conclusion is AI-assisted decision support based strictly on model outputs and "
+        "requires review of the diagnostic radiograph by a qualified healthcare professional."
+    )
+
+    return FinalResultAndConclusion(
+        classification_status=cls_status,
+        final_result_label=result_label,
+        final_result_summary=final_summary,
+        conclusion_text=f"{conclusion_body}{quality_sentence}{closing_sentence}",
+        operating_profile=resolved_profile,
+        operating_profile_label=resolved_label,
+        borderline_findings=borderline_names,
+    )
 
 
 def _resolve_canonical_mentions(text: str) -> set[str]:
@@ -161,7 +368,10 @@ def _is_negated_only(text: str, disease_name: str) -> bool:
     return saw_any
 
 
-def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicReportContext:
+def build_deterministic_report_context(
+    analysis: XrayAnalysis,
+    quality_warnings: list[str] | None = None,
+) -> DeterministicReportContext:
     """Construct code-verified context, probabilities snapshot, Grad-CAM note, and limitations."""
     settings = get_settings()
     margin = float(settings.near_threshold_margin)
@@ -174,9 +384,11 @@ def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicR
     predictions_snapshot: list[dict[str, Any]] = []
     positive_findings: list[str] = []
     borderline_findings: list[str] = []
+    thresholds_map: dict[str, float] = {}
     for pred in sorted_predictions:
         score = round(float(pred.prediction_score), 6)
         thresh = round(float(pred.threshold), 6)
+        thresholds_map[pred.disease_name] = thresh
         is_positive = bool(pred.predicted)
         dist = round(score - thresh, 6)
         is_near = (not is_positive) and (0.0 < (thresh - score) <= margin)
@@ -195,6 +407,17 @@ def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicR
                 "distance_from_threshold": dist,
             }
         )
+
+    operating_profile, operating_profile_label = infer_operating_profile_from_thresholds(
+        thresholds_map, settings=settings
+    )
+    unified = build_final_result_and_conclusion(
+        predictions_snapshot=predictions_snapshot,
+        operating_profile=operating_profile,
+        operating_profile_label=operating_profile_label,
+        near_threshold_margin=margin,
+        quality_warnings=quality_warnings,
+    )
 
     total_evaluated = len(predictions_snapshot)
     pos_count = len(positive_findings)
@@ -228,8 +451,9 @@ def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicR
     clinical_context_summary = (
         f"Automated chest radiograph input ({analysis.image_format}, "
         f"{analysis.image_width}x{analysis.image_height} px) evaluated by {analysis.model_name} "
-        f"({architectures_text}) on {analysis.device.upper()} in {analysis.inference_time_ms:.1f} ms. "
-        f"Result state: {classification_status}. {findings_clause} Remaining {neg_count} categories were below threshold."
+        f"({architectures_text}) on {analysis.device.upper()} in {analysis.inference_time_ms:.1f} ms "
+        f"under {operating_profile_label}. Result state: {classification_status}. {findings_clause} "
+        f"Remaining {neg_count} categories were below threshold."
     )
 
     if analysis.gradcam_generated and analysis.gradcam_disease:
@@ -283,6 +507,10 @@ def build_deterministic_report_context(analysis: XrayAnalysis) -> DeterministicR
         borderline_findings=borderline_findings,
         classification_status=classification_status,
         near_threshold_margin=margin,
+        operating_profile=operating_profile,
+        operating_profile_label=operating_profile_label,
+        final_result_summary=unified.final_result_summary,
+        conclusion_section=unified.conclusion_text,
     )
 
 
@@ -501,6 +729,14 @@ def assemble_full_report_text(
             "PRELIMINARY IMPRESSION (NON-DIAGNOSTIC)",
             "---------------------------------------",
             impression_narrative,
+            "",
+            "FINAL RESULT",
+            "------------",
+            context.final_result_summary,
+            "",
+            "CONCLUSION",
+            "----------",
+            context.conclusion_section,
             "",
             "LIMITATIONS",
             "-----------",

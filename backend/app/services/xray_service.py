@@ -41,6 +41,7 @@ from app.services.ai.cura_classifier import (
 )
 from app.services.localization_service import LocalizationService
 from app.services.prediction_service import PredictionService
+from app.services.report_grounding import build_final_result_and_conclusion
 from app.utils.file_validation import read_and_validate_xray_upload
 from app.utils.image_processing import inspect_and_prepare_image
 
@@ -144,6 +145,7 @@ def _infer_profile_from_predictions(
 def _to_classification_schema(
     result: CuraClassificationResult,
     margin: float | None = None,
+    quality_warnings: list[str] | None = None,
 ) -> ClassificationResponseSchema:
     """Map internal CuraClassificationResult dataclass to Pydantic schema."""
     effective_margin = float(
@@ -167,6 +169,15 @@ def _to_classification_schema(
         summary_message=result.summary_message,
         margin=effective_margin,
     )
+    op_profile = getattr(result, "operating_profile", OFFICIAL_PROFILE_ID)
+    op_label = getattr(result, "operating_profile_label", OFFICIAL_PROFILE_LABEL)
+    unified = build_final_result_and_conclusion(
+        predictions_snapshot=[p.model_dump() for p in enriched],
+        operating_profile=op_profile,
+        operating_profile_label=op_label,
+        near_threshold_margin=effective_margin,
+        quality_warnings=quality_warnings,
+    )
     return ClassificationResponseSchema(
         model_name=result.model_name,
         ensemble_type=result.ensemble_type,
@@ -182,8 +193,10 @@ def _to_classification_schema(
         near_threshold_margin=effective_margin,
         borderline_findings=borderline,
         top_ranked_findings=top_ranked,
-        operating_profile=getattr(result, "operating_profile", OFFICIAL_PROFILE_ID),
-        operating_profile_label=getattr(result, "operating_profile_label", OFFICIAL_PROFILE_LABEL),
+        operating_profile=op_profile,
+        operating_profile_label=op_label,
+        final_result_summary=unified.final_result_summary,
+        conclusion_text=unified.conclusion_text,
         disclaimer=result.disclaimer,
     )
 
@@ -238,6 +251,12 @@ def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
         margin=margin,
     )
     profile_id, profile_label = _infer_profile_from_predictions(predictions, settings=cfg)
+    unified = build_final_result_and_conclusion(
+        predictions_snapshot=[p.model_dump() for p in predictions],
+        operating_profile=profile_id,
+        operating_profile_label=profile_label,
+        near_threshold_margin=margin,
+    )
 
     disease_index: Optional[int] = None
     if record.gradcam_disease and record.gradcam_disease in diseases:
@@ -279,6 +298,8 @@ def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
             top_ranked_findings=top_ranked,
             operating_profile=profile_id,
             operating_profile_label=profile_label,
+            final_result_summary=unified.final_result_summary,
+            conclusion_text=unified.conclusion_text,
             disclaimer=NON_DIAGNOSTIC_DISCLAIMER,
         ),
         gradcam=GradCAMResponseSchema(
@@ -382,6 +403,7 @@ class XrayService:
         classification_schema = _to_classification_schema(
             classification_result,
             margin=self._settings.near_threshold_margin,
+            quality_warnings=prepared.warnings,
         )
 
         if not include_gradcam:

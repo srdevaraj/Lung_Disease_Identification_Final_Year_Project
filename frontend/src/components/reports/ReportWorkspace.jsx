@@ -37,6 +37,7 @@ function getGenerationModeLabel(mode) {
 export default function ReportWorkspace({
   analysisId,
   autoLoadExisting = true,
+  qualityWarnings = [],
 }) {
   const [report, setReport] = useState(null);
   const [historyItems, setHistoryItems] = useState([]);
@@ -153,6 +154,7 @@ export default function ReportWorkspace({
     try {
       const created = await generateReport(analysisId, {
         forceRegenerate,
+        qualityWarnings,
         signal: controller.signal,
       });
       if (!isMountedRef.current || controller.signal.aborted) return;
@@ -449,6 +451,34 @@ export default function ReportWorkspace({
                 <h4 className="report-section-heading">3. Impression</h4>
                 <p className="report-prose">{report.impression_section}</p>
               </article>
+
+              {/* Final Result & Conclusion (Unified with Analysis Results) */}
+              {report.final_result_summary && (
+                <article className="report-section-card report-section-card--full">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <h4 className="report-section-heading">Final Result</h4>
+                    <StatusBadge
+                      variant={
+                        report.classification_status === "DISEASE_PREDICTED"
+                          ? "warning"
+                          : report.classification_status === "BORDERLINE"
+                            ? "accent"
+                            : "neutral"
+                      }
+                    >
+                      {report.classification_status || "NO_THRESHOLD_CROSSED"}
+                    </StatusBadge>
+                  </div>
+                  <p className="report-prose">{report.final_result_summary}</p>
+                </article>
+              )}
+
+              {report.conclusion_section && (
+                <article className="report-section-card report-section-card--full">
+                  <h4 className="report-section-heading">Conclusion</h4>
+                  <p className="report-prose">{report.conclusion_section}</p>
+                </article>
+              )}
 
               {/* 4. Model Prediction Summary */}
               <article className="report-section-card report-section-card--full">

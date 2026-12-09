@@ -21,6 +21,13 @@ class ReportGenerateRequest(BaseModel):
             "returns the latest existing draft for the analysis if present."
         ),
     )
+    quality_warnings: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Optional upload preprocessing quality/polarity notices carried from live analysis "
+            "so the generated report Conclusion matches the Analysis Results screen."
+        ),
+    )
 
 
 class ReportResponse(BaseModel):
@@ -48,6 +55,12 @@ class ReportResponse(BaseModel):
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     created_at: datetime
+    classification_status: str = "NO_THRESHOLD_CROSSED"
+    operating_profile: str = "official_baseline"
+    operating_profile_label: str = "Official Baseline Profile"
+    borderline_findings: list[str] = Field(default_factory=list)
+    final_result_summary: str = ""
+    conclusion_section: str = ""
 
 
 class ReportListItemSchema(BaseModel):
