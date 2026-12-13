@@ -38,6 +38,34 @@ DEFAULT_OUTPUT_DIR = REPO_ROOT / "research" / "model_evaluation"
 MIN_POS_FOR_CALIBRATION = 8
 MIN_POS_FOR_THRESHOLD_FIT = 5
 
+EVALUATION_METHODOLOGY_DOC: dict[str, Any] = {
+    "task_type": "multilabel_classification",
+    "num_classes": 14,
+    "ensemble_method": "probability_space_simple_averaging",
+    "calibration_note": (
+        "Raw sigmoid probabilities are averaged across DenseNet121, DenseNet169, and ConvNeXt-Tiny. "
+        "Outputs are uncalibrated model scores, not calibrated clinical probabilities."
+    ),
+    "zero_division_policy": (
+        "Per-class precision is None when (TP + FP) == 0; macro_precision treats undefined "
+        "per-class precision as 0.0 across all evaluated classes (consistent with macro_f1). "
+        "Classes with n_pos == 0 are excluded from macro_recall and macro_roc_auc."
+    ),
+    "confusion_matrix_format": "multilabel_per_class_2x2_[[tn,fp],[fn,tp]]",
+    "thresholds_policy": (
+        "Official thresholds from ensemble_thresholds.json are preserved untouched. "
+        "Alternative profiles (youden_j, f1_optimized, validated_screening) are fitted strictly on "
+        "the patient-disjoint validation split and evaluated once on the held-out test split."
+    ),
+}
+
+EVALUATION_LIMITATIONS_DOC: list[str] = [
+    "Subset evaluation (200 validation and 200 held-out test images from BahaaEldin0/NIH-Chest-Xray-14) rather than the full 112,120-image NIH ChestX-ray14 dataset.",
+    "Low positive sample counts for rare classes in the 200-image splits (e.g., Hernia n=1, Cardiomegaly n=4, Fibrosis n=5, Pneumonia n=5, Pleural_Thickening n=5 in held-out test) create wide statistical uncertainty.",
+    "NIH ChestX-ray14 labels are NLP-mined from radiology reports and contain documented label noise.",
+    "Single-source dataset evaluation without external multi-center hospital validation; results do not establish clinical diagnostic accuracy.",
+]
+
 
 def _fetch_split_rows(
     client: httpx.Client,
@@ -69,9 +97,9 @@ def prepare_disjoint_splits(
     cache_dir: Path,
     val_target: int = 220,
     test_target: int = 220,
+    local_only: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Fetch and cache patient-disjoint valid and held-out test subsets (excluding offsets < 400 on test)."""
-    cache_dir.mkdir(parents=True, exist_ok=True)
     manifest_file = cache_dir / f"splits_v{val_target}_t{test_target}.json"
     if manifest_file.is_file():
         cached = json.loads(manifest_file.read_text(encoding="utf-8"))
@@ -79,6 +107,14 @@ def prepare_disjoint_splits(
         test_items = cached["test"]
         if all((cache_dir / x["filename"]).is_file() for x in val_items + test_items):
             return val_items, test_items, cached["metadata"]
+
+    if local_only:
+        raise FileNotFoundError(
+            f"Local cached dataset manifest '{manifest_file}' or images were not found in "
+            f"'{cache_dir}'. Remove --local-only to fetch cached splits or place the dataset cache locally."
+        )
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
 
     with httpx.Client(timeout=30.0, follow_redirects=True) as client:
         # 1. Fetch validation candidates from `valid` split
@@ -365,7 +401,7 @@ def evaluate_predictions(
     diseases: list[str],
     thresholds: dict[str, float],
 ) -> dict[str, Any]:
-    """Compute complete per-class and overall metrics at the supplied `thresholds`."""
+    """Compute complete per-class and overall multilabel metrics at the supplied `thresholds`."""
     t_vec = np.array([float(thresholds[d]) for d in diseases], dtype=np.float64)
     preds = probs_mat >= t_vec[None, :]
     abn_mask = ~is_normal
@@ -375,6 +411,14 @@ def evaluate_predictions(
     aps: list[float] = []
     sensitivities: list[float] = []
     specificities: list[float] = []
+    precisions_zero_div0: list[float] = []
+    precisions_defined: list[float] = []
+    f1s_zero_div0: list[float] = []
+
+    total_tp = 0
+    total_fp = 0
+    total_tn = 0
+    total_fn = 0
 
     for j, d in enumerate(diseases):
         y_t = gt_mat[:, j]
@@ -388,6 +432,11 @@ def evaluate_predictions(
         fp = int((y_p & neg_mask).sum())
         fn = int((~y_p & pos_mask).sum())
         tn = int((~y_p & neg_mask).sum())
+
+        total_tp += tp
+        total_fp += fp
+        total_tn += tn
+        total_fn += fn
 
         roc = compute_roc_auc(y_t, probs_mat[:, j])
         ap = compute_average_precision(y_t, probs_mat[:, j])
@@ -408,6 +457,11 @@ def evaluate_predictions(
             sensitivities.append(sens)
         if spec is not None:
             specificities.append(spec)
+        if prec is not None:
+            precisions_defined.append(prec)
+        if n_pos > 0 or (tp + fp) > 0:
+            precisions_zero_div0.append(prec if prec is not None else 0.0)
+            f1s_zero_div0.append(f1 if f1 is not None else 0.0)
 
         per_class.append(
             {
@@ -419,26 +473,64 @@ def evaluate_predictions(
                 "fp": fp,
                 "tn": tn,
                 "fn": fn,
+                "confusion_matrix": {
+                    "tn": tn,
+                    "fp": fp,
+                    "fn": fn,
+                    "tp": tp,
+                    "matrix_2x2": [[tn, fp], [fn, tp]],
+                },
                 "roc_auc": roc,
                 "pr_auc": ap,
+                "precision": prec,
+                "recall": sens,
                 "sensitivity": sens,
                 "specificity": spec,
-                "precision": prec,
                 "f1": f1,
                 "mean_prob_pos": round(float(probs_mat[pos_mask, j].mean()), 4) if n_pos else None,
                 "mean_prob_neg": round(float(probs_mat[neg_mask, j].mean()), 4) if n_neg else None,
             }
         )
 
-    abn_detected = int(preds[abn_mask].any(axis=1).sum())
+    abn_detected = int(preds[abn_mask].any(axis=1).sum()) if abn_mask.any() else 0
     n_abn = int(abn_mask.sum())
     n_norm = int(is_normal.sum())
-    norm_flagged = int(preds[is_normal].any(axis=1).sum())
+    norm_flagged = int(preds[is_normal].any(axis=1).sum()) if is_normal.any() else 0
+
+    micro_prec = (
+        round(total_tp / (total_tp + total_fp), 4) if (total_tp + total_fp) > 0 else 0.0
+    )
+    micro_rec = (
+        round(total_tp / (total_tp + total_fn), 4) if (total_tp + total_fn) > 0 else 0.0
+    )
+    micro_f1 = (
+        round((2 * total_tp) / (2 * total_tp + total_fp + total_fn), 4)
+        if (2 * total_tp + total_fp + total_fn) > 0
+        else 0.0
+    )
 
     return {
         "overall": {
             "macro_roc_auc": round(float(np.mean(aucs)), 4) if aucs else None,
             "macro_pr_auc": round(float(np.mean(aps)), 4) if aps else None,
+            "macro_precision": (
+                round(float(np.mean(precisions_zero_div0)), 4) if precisions_zero_div0 else None
+            ),
+            "macro_precision_defined_only": (
+                round(float(np.mean(precisions_defined)), 4) if precisions_defined else None
+            ),
+            "macro_recall": round(float(np.mean(sensitivities)), 4) if sensitivities else None,
+            "macro_f1": round(float(np.mean(f1s_zero_div0)), 4) if f1s_zero_div0 else None,
+            "micro_precision": micro_prec,
+            "micro_recall": micro_rec,
+            "micro_f1": micro_f1,
+            "micro_confusion_matrix": {
+                "tn": total_tn,
+                "fp": total_fp,
+                "fn": total_fn,
+                "tp": total_tp,
+                "matrix_2x2": [[total_tn, total_fp], [total_fn, total_tp]],
+            },
             "mean_sensitivity": round(float(np.mean(sensitivities)), 4) if sensitivities else None,
             "mean_specificity": round(float(np.mean(specificities)), 4) if specificities else None,
             "abnormal_images": n_abn,
@@ -452,6 +544,44 @@ def evaluate_predictions(
             "normal_specificity": round((n_norm - norm_flagged) / n_norm, 4) if n_norm else None,
         },
         "per_class": per_class,
+    }
+
+
+def evaluate_models_and_ensemble(
+    per_model_probs: dict[str, np.ndarray],
+    ensemble_probs: np.ndarray,
+    gt_mat: np.ndarray,
+    is_normal: np.ndarray,
+    diseases: list[str],
+    thresholds: dict[str, float],
+) -> dict[str, Any]:
+    """Evaluate each individual architecture and the ensemble at `thresholds`, plus delta comparison."""
+    models_eval: dict[str, dict[str, Any]] = {}
+    for arch, probs in per_model_probs.items():
+        models_eval[arch] = evaluate_predictions(probs, gt_mat, is_normal, diseases, thresholds)
+    ensemble_eval = evaluate_predictions(ensemble_probs, gt_mat, is_normal, diseases, thresholds)
+
+    comparison_summary: dict[str, dict[str, Any]] = {}
+    for name, res in [*models_eval.items(), ("ensemble", ensemble_eval)]:
+        ov = res["overall"]
+        comparison_summary[name] = {
+            "macro_roc_auc": ov["macro_roc_auc"],
+            "macro_pr_auc": ov["macro_pr_auc"],
+            "macro_precision": ov["macro_precision"],
+            "macro_recall": ov["macro_recall"],
+            "macro_f1": ov["macro_f1"],
+            "micro_precision": ov["micro_precision"],
+            "micro_recall": ov["micro_recall"],
+            "micro_f1": ov["micro_f1"],
+            "mean_specificity": ov["mean_specificity"],
+            "abnormal_detection_rate": ov["abnormal_detection_rate"],
+            "normal_specificity": ov["normal_specificity"],
+        }
+
+    return {
+        "individual_models": models_eval,
+        "ensemble": ensemble_eval,
+        "comparison_summary": comparison_summary,
     }
 
 
@@ -718,9 +848,10 @@ def write_comparison_csv(
         "fn",
         "roc_auc",
         "pr_auc",
+        "precision",
+        "recall",
         "sensitivity",
         "specificity",
-        "precision",
         "f1",
     ]
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
@@ -741,9 +872,102 @@ def write_comparison_csv(
                         "fn": row["fn"],
                         "roc_auc": row["roc_auc"],
                         "pr_auc": row["pr_auc"],
+                        "precision": row["precision"],
+                        "recall": row.get("recall", row["sensitivity"]),
                         "sensitivity": row["sensitivity"],
                         "specificity": row["specificity"],
+                        "f1": row["f1"],
+                    }
+                )
+
+
+def write_model_comparison_csv(
+    csv_path: Path,
+    models_and_ensemble: dict[str, dict[str, Any]],
+) -> None:
+    """Write per-class and aggregate comparison CSV across all 3 individual models and ensemble."""
+    fieldnames = [
+        "model",
+        "scope",
+        "disease",
+        "threshold",
+        "n_pos",
+        "n_neg",
+        "tp",
+        "fp",
+        "tn",
+        "fn",
+        "roc_auc",
+        "pr_auc",
+        "precision",
+        "recall",
+        "specificity",
+        "f1",
+    ]
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for model_name, eval_res in models_and_ensemble.items():
+            ov = eval_res["overall"]
+            mcm = ov.get("micro_confusion_matrix", {})
+            writer.writerow(
+                {
+                    "model": model_name,
+                    "scope": "macro_avg",
+                    "disease": "ALL_14_CLASSES",
+                    "threshold": "",
+                    "n_pos": "",
+                    "n_neg": "",
+                    "tp": mcm.get("tp", ""),
+                    "fp": mcm.get("fp", ""),
+                    "tn": mcm.get("tn", ""),
+                    "fn": mcm.get("fn", ""),
+                    "roc_auc": ov.get("macro_roc_auc"),
+                    "pr_auc": ov.get("macro_pr_auc"),
+                    "precision": ov.get("macro_precision"),
+                    "recall": ov.get("macro_recall"),
+                    "specificity": ov.get("mean_specificity"),
+                    "f1": ov.get("macro_f1"),
+                }
+            )
+            writer.writerow(
+                {
+                    "model": model_name,
+                    "scope": "micro_avg",
+                    "disease": "ALL_14_CLASSES",
+                    "threshold": "",
+                    "n_pos": "",
+                    "n_neg": "",
+                    "tp": mcm.get("tp", ""),
+                    "fp": mcm.get("fp", ""),
+                    "tn": mcm.get("tn", ""),
+                    "fn": mcm.get("fn", ""),
+                    "roc_auc": ov.get("macro_roc_auc"),
+                    "pr_auc": ov.get("macro_pr_auc"),
+                    "precision": ov.get("micro_precision"),
+                    "recall": ov.get("micro_recall"),
+                    "specificity": ov.get("mean_specificity"),
+                    "f1": ov.get("micro_f1"),
+                }
+            )
+            for row in eval_res["per_class"]:
+                writer.writerow(
+                    {
+                        "model": model_name,
+                        "scope": "per_class",
+                        "disease": row["disease"],
+                        "threshold": row["threshold"],
+                        "n_pos": row["n_pos"],
+                        "n_neg": row["n_neg"],
+                        "tp": row["tp"],
+                        "fp": row["fp"],
+                        "tn": row["tn"],
+                        "fn": row["fn"],
+                        "roc_auc": row["roc_auc"],
+                        "pr_auc": row["pr_auc"],
                         "precision": row["precision"],
+                        "recall": row.get("recall", row["sensitivity"]),
+                        "specificity": row["specificity"],
                         "f1": row["f1"],
                     }
                 )
@@ -755,6 +979,11 @@ def main() -> int:
     parser.add_argument("--test-count", type=int, default=200)
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    parser.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Require pre-cached dataset files in --cache-dir without downloading from Hugging Face.",
+    )
     args = parser.parse_args()
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -762,9 +991,16 @@ def main() -> int:
     diseases = list(bundle.diseases)
 
     print(f"[1/5] Preparing patient-disjoint valid ({args.val_count}) and held-out test ({args.test_count}) splits...")
-    val_items, test_items, split_meta = prepare_disjoint_splits(
-        args.cache_dir, val_target=args.val_count, test_target=args.test_count
-    )
+    try:
+        val_items, test_items, split_meta = prepare_disjoint_splits(
+            args.cache_dir,
+            val_target=args.val_count,
+            test_target=args.test_count,
+            local_only=args.local_only,
+        )
+    except FileNotFoundError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
     (args.output_dir / "split_documentation.json").write_text(
         json.dumps(split_meta, indent=2), encoding="utf-8"
     )
@@ -864,17 +1100,26 @@ def main() -> int:
         diseases,
     )
 
-    # Individual architecture AUCs on held-out test split
+    # Individual architectures vs ensemble comparison on held-out test split (official thresholds)
+    test_models_comparison = evaluate_models_and_ensemble(
+        per_model_probs=test_direct["per_model_probs"],
+        ensemble_probs=test_direct["ensemble_probs"],
+        gt_mat=test_direct["ground_truth"],
+        is_normal=test_direct["is_normal"],
+        diseases=diseases,
+        thresholds=bundle.thresholds,
+    )
     test_arch_evals = {
-        arch: evaluate_predictions(
-            test_direct["per_model_probs"][arch],
-            test_direct["ground_truth"],
-            test_direct["is_normal"],
-            diseases,
-            bundle.thresholds,
-        )["overall"]
+        arch: test_models_comparison["individual_models"][arch]["overall"]
         for arch in bundle.architectures
     }
+    write_model_comparison_csv(
+        args.output_dir / "heldout_test_model_comparison.csv",
+        {
+            **test_models_comparison["individual_models"],
+            "ensemble": test_models_comparison["ensemble"],
+        },
+    )
 
     print("[5/5] Computing Phase 5 Infiltration bias & calibration reports...")
     inf_idx = diseases.index("Infiltration")
@@ -901,6 +1146,8 @@ def main() -> int:
 
     val_payload = {
         "elapsed_seconds": val_s,
+        "evaluation_methodology": EVALUATION_METHODOLOGY_DOC,
+        "limitations": EVALUATION_LIMITATIONS_DOC,
         "direct_vs_letterbox": {
             "direct_overall": val_direct_eval["overall"],
             "letterbox_overall": val_letterbox_eval["overall"],
@@ -911,7 +1158,11 @@ def main() -> int:
     }
     test_payload = {
         "elapsed_seconds": test_s,
+        "evaluation_methodology": EVALUATION_METHODOLOGY_DOC,
+        "limitations": EVALUATION_LIMITATIONS_DOC,
+        "model_comparison_overall_at_official": test_models_comparison["comparison_summary"],
         "individual_models_overall_at_official": test_arch_evals,
+        "individual_models_at_official": test_models_comparison["individual_models"],
         "profiles": {k: v["overall"] for k, v in test_profiles_eval.items()},
         "per_class_by_profile": {k: v["per_class"] for k, v in test_profiles_eval.items()},
     }
