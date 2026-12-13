@@ -85,6 +85,11 @@ class TestPostgreSQLIntegration(unittest.TestCase):
                 threshold=THRESHOLDS[disease],
                 predicted=(disease == "Effusion"),
                 status="above_threshold" if disease == "Effusion" else "below_threshold",
+                model_scores={
+                    "densenet121": 0.70 if disease == "Effusion" else 0.16,
+                    "densenet169": 0.72 if disease == "Effusion" else 0.18,
+                    "convnext_tiny": 0.74 if disease == "Effusion" else 0.20,
+                },
             )
             for disease in DISEASES
         ]
@@ -104,6 +109,8 @@ class TestPostgreSQLIntegration(unittest.TestCase):
 
         analysis_cols = {col["name"] for col in inspector.get_columns("xray_analyses")}
         self.assertIn("user_id", analysis_cols)
+        pred_cols = {col["name"] for col in inspector.get_columns("predictions")}
+        self.assertIn("model_scores", pred_cols)
         for forbidden in ("image_bytes", "raw_bytes", "heatmap_png_bytes", "overlay_png_bytes"):
             self.assertNotIn(forbidden, analysis_cols)
 
@@ -138,6 +145,29 @@ class TestPostgreSQLIntegration(unittest.TestCase):
             self.assertEqual(fetched.gradcam_disease, "Effusion")
             self.assertEqual([p.disease_name for p in fetched.predictions], DISEASES)
             self.assertEqual(len(fetched.predictions), 14)
+            for pred in fetched.predictions:
+                self.assertIsNotNone(pred.model_scores)
+                assert pred.model_scores is not None
+                self.assertEqual(
+                    set(pred.model_scores.keys()),
+                    {"densenet121", "densenet169", "convnext_tiny"},
+                )
+
+        # Verify legacy records with model_scores=None remain readable
+        legacy_analysis, legacy_preds = self._build_sample_analysis()
+        for lp in legacy_preds:
+            lp.model_scores = None
+        self._created_ids.append(legacy_analysis.id)
+        with self.session_factory() as db:
+            repo = XrayRepository(db)
+            repo.create_analysis(legacy_analysis, legacy_preds)
+        with self.session_factory() as db:
+            repo = XrayRepository(db)
+            fetched_legacy = repo.get_analysis_by_id(legacy_analysis.id)
+            self.assertIsNotNone(fetched_legacy)
+            assert fetched_legacy is not None
+            for lp in fetched_legacy.predictions:
+                self.assertIsNone(lp.model_scores)
 
     def test_transaction_rollback_on_duplicate_disease_failure(self) -> None:
         aid = uuid.uuid4()

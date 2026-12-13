@@ -19,6 +19,10 @@ import {
   formatPolarityStatus,
   formatProbabilityPercent,
 } from "../../utils/formatters";
+import {
+  buildModelComparisonData,
+  formatRawModelScore,
+} from "../../utils/modelComparison";
 import "./XrayWorkspace.css";
 
 function buildStructuredDetailsFromClassification(
@@ -189,6 +193,7 @@ export default function AnalysisResultsView({
     classificationStatus,
     qualityWarnings
   );
+  const modelComparison = buildModelComparisonData(classification);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
@@ -356,9 +361,11 @@ export default function AnalysisResultsView({
         <div className="panel-header">
           <div>
             <h3 id="section-predictions" className="section-title">
-              3. Prediction Probabilities &amp; Classification Details
+              3. Ensemble Prediction Scores &amp; Classification Details
             </h3>
-            <p className="section-subtitle">{classification.summary_message}</p>
+            <p className="section-subtitle">
+              {classification.summary_message} (Raw uncalibrated sigmoid ensemble scores)
+            </p>
           </div>
           <StatusBadge variant={statusBadgeVariant}>{statusBadgeLabel}</StatusBadge>
         </div>
@@ -409,7 +416,7 @@ export default function AnalysisResultsView({
               <tr>
                 <th>Finding</th>
                 <th>Score vs. Threshold</th>
-                <th style={{ textAlign: "right" }}>Prob.</th>
+                <th style={{ textAlign: "right" }}>Ensemble Score</th>
                 <th style={{ textAlign: "right" }}>Threshold</th>
                 <th style={{ textAlign: "right" }}>Margin</th>
                 <th>Status</th>
@@ -535,15 +542,162 @@ export default function AnalysisResultsView({
         </div>
       </section>
 
-      {/* 4. Operating Profile and Threshold Information */}
+      {/* 4. Individual Model Comparison */}
+      <section className="panel" aria-labelledby="section-model-comparison">
+        <div className="panel-header">
+          <div>
+            <h3 id="section-model-comparison" className="section-title">
+              4. Individual Model Comparison vs. Final Ensemble
+            </h3>
+            <p className="section-subtitle">
+              Raw uncalibrated sigmoid scores from DenseNet121, DenseNet169, and ConvNeXt-Tiny compared with the simple-average ensemble across all 14 findings
+            </p>
+          </div>
+          <StatusBadge variant="accent">Final Result: Simple Average Ensemble</StatusBadge>
+        </div>
+
+        <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          <div className="callout callout-info" role="note">
+            <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+            <div>
+              <strong>Uncalibrated Raw Model Scores:</strong> Values below are raw sigmoid outputs
+              (and their probability-space simple average) rather than clinically calibrated
+              probabilities. Final threshold flags use the <strong>Ensemble (Final)</strong> column.
+            </div>
+          </div>
+
+          {modelComparison.hasIndividualScores ? (
+            <>
+              <div className="table-scroll model-comparison-desktop-table">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Radiological Finding</th>
+                      {modelComparison.models.map((m) => (
+                        <th key={m.key} style={{ textAlign: "right" }}>
+                          {m.label}
+                        </th>
+                      ))}
+                      <th
+                        style={{ textAlign: "right" }}
+                        className="ensemble-col-header"
+                      >
+                        Ensemble (Final)
+                      </th>
+                      <th style={{ textAlign: "right" }}>Threshold</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {modelComparison.rows.map((row) => (
+                      <tr key={row.disease_name}>
+                        <td style={{ fontWeight: row.predicted || row.near_threshold ? 600 : 500 }}>
+                          {row.display_name}
+                        </td>
+                        {modelComparison.models.map((m) => (
+                          <td
+                            key={m.key}
+                            style={{ textAlign: "right", color: "var(--color-text-secondary)" }}
+                            className="mono"
+                          >
+                            {formatRawModelScore(row.scores[m.key])}
+                          </td>
+                        ))}
+                        <td
+                          style={{ textAlign: "right" }}
+                          className="mono ensemble-col-cell"
+                        >
+                          {formatRawModelScore(row.ensemble_score)}
+                        </td>
+                        <td
+                          style={{ textAlign: "right", color: "var(--color-text-secondary)" }}
+                          className="mono"
+                        >
+                          {formatRawModelScore(row.threshold)}
+                        </td>
+                        <td>
+                          <StatusBadge
+                            variant={
+                              row.predicted
+                                ? "warning"
+                                : row.near_threshold
+                                  ? "accent"
+                                  : "neutral"
+                            }
+                          >
+                            {row.status_label}
+                          </StatusBadge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="model-comparison-mobile-list">
+                {modelComparison.rows.map((row) => (
+                  <div key={row.disease_name} className="finding-mobile-row">
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "8px",
+                      }}
+                    >
+                      <span style={{ fontWeight: row.predicted || row.near_threshold ? 600 : 500 }}>
+                        {row.display_name}
+                      </span>
+                      <StatusBadge
+                        variant={
+                          row.predicted
+                            ? "warning"
+                            : row.near_threshold
+                              ? "accent"
+                              : "neutral"
+                        }
+                      >
+                        {row.status_label}
+                      </StatusBadge>
+                    </div>
+                    <div className="model-comparison-mobile-grid mono">
+                      {modelComparison.models.map((m) => (
+                        <span key={m.key}>
+                          {m.label}: {formatRawModelScore(row.scores[m.key])}
+                        </span>
+                      ))}
+                      <span className="ensemble-mobile-highlight">
+                        Ensemble (Final): {formatRawModelScore(row.ensemble_score)} (Thresh{" "}
+                        {formatRawModelScore(row.threshold)})
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="callout callout-info">
+              <Info size={17} style={{ flexShrink: 0, marginTop: "2px" }} />
+              <div>
+                <strong>Individual Model Scores Not Recorded:</strong> This historical analysis was
+                saved before per-architecture score persistence was enabled. Only the final ensemble
+                scores are available for this record; new analyses store all three individual model
+                scores alongside the ensemble result.
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 5. Operating Profile and Threshold Information */}
       <section className="panel" aria-labelledby="section-operating-profile">
         <div className="panel-header">
           <div>
             <h3 id="section-operating-profile" className="section-title">
-              4. Operating Profile &amp; Threshold Information
+              5. Operating Profile &amp; Threshold Information
             </h3>
             <p className="section-subtitle">
-              Decision-threshold configuration applied to the unmodified raw ensemble probabilities
+              Decision-threshold configuration applied to the unmodified raw ensemble scores
             </p>
           </div>
           <StatusBadge variant="neutral">
@@ -576,19 +730,22 @@ export default function AnalysisResultsView({
           </div>
 
           <p style={{ margin: 0, fontSize: "13px", color: "var(--color-text-secondary)", lineHeight: 1.5 }}>
+            Raw model scores are uncalibrated neural network outputs, not calibrated clinical
+            probabilities of disease. The threshold cutoff is the minimum score required for the
+            ensemble to flag a finding for medical review.
             {classification.operating_profile === "validated_screening_v1"
-              ? "This profile is designed to identify more potentially abnormal X-ray patterns. It may also flag findings that are not actual diseases."
-              : "AI scores are model-generated values, not probabilities of disease. Cutoff is the minimum score required for the system to flag a finding for medical review."}
+              ? " Validated Screening Profile v1 lowers selected cutoffs to increase sensitivity and may flag additional false-positive patterns."
+              : ""}
           </p>
         </div>
       </section>
 
-      {/* 5. Grad-CAM Visualization (when available) */}
+      {/* 6. Grad-CAM Visualization (when available) */}
       <section className="panel" aria-labelledby="section-gradcam">
         <div className="panel-header">
           <div>
             <h3 id="section-gradcam" className="section-title">
-              5. Grad-CAM Explainability Visualization
+              6. Grad-CAM Explainability Visualization
             </h3>
             <p className="section-subtitle">
               {gradcam?.generated
@@ -690,7 +847,7 @@ export default function AnalysisResultsView({
         <div className="panel-header">
           <div>
             <h3 id="section-analysis-details" className="section-title">
-              6. Technical Analysis Details
+              7. Technical Analysis Details
             </h3>
             <p className="section-subtitle">Model ensemble architecture, runtime execution, and safety boundaries</p>
           </div>
@@ -728,7 +885,7 @@ export default function AnalysisResultsView({
         <div className="panel-header">
           <div>
             <h3 id="section-final-result" className="section-title">
-              7. Final Result
+              8. Final Result
             </h3>
             <p className="section-subtitle">
               Direct summary of AI-identified thoracic patterns
@@ -747,7 +904,7 @@ export default function AnalysisResultsView({
         <div className="panel-header">
           <div>
             <h3 id="section-conclusion" className="section-title">
-              8. Conclusion
+              9. Conclusion
             </h3>
             <p className="section-subtitle">
               Clear non-diagnostic summary of the automated screening result

@@ -100,6 +100,11 @@ class _StubPredictionService:
 
         preds = []
         positive_findings = []
+        individual_model_scores: dict[str, dict[str, float]] = {
+            "densenet121": {},
+            "densenet169": {},
+            "convnext_tiny": {},
+        }
         for disease in DISEASES:
             thresh = THRESHOLDS[disease]
             if self.positive_disease == disease:
@@ -109,6 +114,14 @@ class _StubPredictionService:
             else:
                 prob = 0.15
                 crossed = False
+            m_scores = {
+                "densenet121": round(max(0.0, prob - 0.03), 6),
+                "densenet169": round(prob, 6),
+                "convnext_tiny": round(min(1.0, prob + 0.03), 6),
+            }
+            prob = round(sum(m_scores.values()) / 3.0, 6)
+            for arch, val in m_scores.items():
+                individual_model_scores[arch][disease] = val
             preds.append(
                 DiseasePrediction(
                     disease_name=disease,
@@ -116,6 +129,7 @@ class _StubPredictionService:
                     threshold=thresh,
                     predicted=crossed,
                     status="above_threshold" if crossed else "below_threshold",
+                    model_scores=m_scores,
                 )
             )
 
@@ -136,6 +150,7 @@ class _StubPredictionService:
             positive_findings=positive_findings,
             any_threshold_crossed=bool(positive_findings),
             summary_message=summary,
+            individual_model_scores=individual_model_scores,
         )
 
 
@@ -547,6 +562,11 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
                 created_analysis_id = uuid.UUID(payload["analysis_id"])
                 self.assertEqual(payload["user_id"], str(created_user_id))
                 self.assertEqual(len(payload["classification"]["predictions"]), 14)
+                self.assertEqual(
+                    payload["classification"]["diseases"],
+                    DISEASES,
+                )
+                self.assertIsNotNone(payload["classification"]["individual_model_scores"])
                 self.assertEqual(payload["classification"]["device"], "cpu")
                 self.assertTrue(payload["gradcam"]["generated"])
                 self.assertEqual(payload["gradcam"]["architectures_used"], ["densenet121"])
@@ -562,6 +582,10 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
                 self.assertEqual(fetched["analysis_id"], str(created_analysis_id))
                 self.assertEqual(fetched["user_id"], str(created_user_id))
                 self.assertEqual(len(fetched["classification"]["predictions"]), 14)
+                self.assertEqual(
+                    fetched["classification"]["individual_model_scores"],
+                    payload["classification"]["individual_model_scores"],
+                )
 
                 hist_resp = client.get("/api/v1/xray/history", headers=headers)
                 self.assertEqual(hist_resp.status_code, 200)
@@ -618,6 +642,106 @@ class TestXrayAnalyzeEndpoint(unittest.TestCase):
                 payload["classification"]["classification_status"],
                 "NO_THRESHOLD_CROSSED",
             )
+
+    def test_individual_model_scores_api_persistence_and_legacy_records(self) -> None:
+        from app.models.prediction import Prediction
+
+        client, _, repo_stub, stub_user = self._build_client(positive_disease="Effusion")
+        png_bytes = _make_image_bytes("PNG", mode="L")
+        with client:
+            resp = client.post(
+                "/api/v1/xray/analyze",
+                files={"file": ("compare.png", png_bytes, "image/png")},
+                data={"include_gradcam": "false"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            payload = resp.json()
+            cls_data = payload["classification"]
+            self.assertEqual(cls_data["diseases"], DISEASES)
+            self.assertEqual(
+                [p["disease_name"] for p in cls_data["predictions"]],
+                DISEASES,
+            )
+            ind_scores = cls_data["individual_model_scores"]
+            self.assertIsNotNone(ind_scores)
+            self.assertEqual(
+                list(ind_scores.keys()),
+                ["densenet121", "densenet169", "convnext_tiny"],
+            )
+            for arch in ("densenet121", "densenet169", "convnext_tiny"):
+                self.assertEqual(list(ind_scores[arch].keys()), DISEASES)
+
+            for pred in cls_data["predictions"]:
+                m_scores = pred["model_scores"]
+                self.assertIsNotNone(m_scores)
+                mean_val = (
+                    m_scores["densenet121"]
+                    + m_scores["densenet169"]
+                    + m_scores["convnext_tiny"]
+                ) / 3.0
+                self.assertAlmostEqual(pred["probability"], mean_val, places=5)
+
+            # Reopen persisted record and verify saved individual model comparison matches
+            get_resp = client.get(f"/api/v1/xray/{payload['analysis_id']}")
+            self.assertEqual(get_resp.status_code, 200)
+            reopened = get_resp.json()
+            self.assertEqual(
+                reopened["classification"]["individual_model_scores"],
+                cls_data["individual_model_scores"],
+            )
+            self.assertEqual(
+                [p["model_scores"] for p in reopened["classification"]["predictions"]],
+                [p["model_scores"] for p in cls_data["predictions"]],
+            )
+
+            # Seed an older historical record without model_scores (model_scores=None)
+            legacy_id = uuid.uuid4()
+            legacy_analysis = XrayAnalysis(
+                id=legacy_id,
+                user_id=stub_user.id,
+                original_filename="legacy.png",
+                image_format="PNG",
+                image_width=224,
+                image_height=224,
+                image_size_bytes=1024,
+                analysis_status="completed",
+                model_name="Cura Chest X-ray Ensemble",
+                ensemble_type="simple_average",
+                architectures=["densenet121", "densenet169", "convnext_tiny"],
+                device="cpu",
+                inference_time_ms=100.0,
+                any_threshold_crossed=False,
+                positive_findings=[],
+                summary_message="No finding crossed the configured thresholds.",
+                gradcam_requested=False,
+                gradcam_generated=False,
+                gradcam_architectures=[],
+                gradcam_target_layers={},
+                created_at=datetime.now(timezone.utc),
+            )
+            legacy_preds = [
+                Prediction(
+                    disease_name=d,
+                    prediction_score=0.12,
+                    threshold=THRESHOLDS[d],
+                    predicted=False,
+                    status="below_threshold",
+                    model_scores=None,
+                )
+                for d in DISEASES
+            ]
+            repo_stub.create_analysis(legacy_analysis, legacy_preds)
+
+            legacy_resp = client.get(f"/api/v1/xray/{legacy_id}")
+            self.assertEqual(legacy_resp.status_code, 200)
+            legacy_data = legacy_resp.json()
+            self.assertIsNone(legacy_data["classification"]["individual_model_scores"])
+            for p in legacy_data["classification"]["predictions"]:
+                self.assertIsNone(p["model_scores"])
+
+            hist_resp = client.get("/api/v1/xray/history")
+            self.assertEqual(hist_resp.status_code, 200)
+            self.assertEqual(hist_resp.json()["total_items"], 2)
 
 
 if __name__ == "__main__":

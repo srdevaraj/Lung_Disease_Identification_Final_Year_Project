@@ -133,17 +133,30 @@ class CuraClassifier:
 
         ensemble_probs = torch.stack(list(per_model_probs.values()), dim=0).mean(dim=0).squeeze(0)
         prob_values = ensemble_probs.tolist()
+        per_model_prob_lists: dict[str, list[float]] = {
+            arch: per_model_probs[arch].squeeze(0).tolist() for arch in bundle.architectures
+        }
+        individual_model_scores: dict[str, dict[str, float]] = {
+            arch: {} for arch in bundle.architectures
+        }
 
         predictions: list[DiseasePrediction] = []
         positive_findings: list[str] = []
         borderline_candidates: list[tuple[float, str]] = []
 
-        for disease, prob in zip(bundle.diseases, prob_values):
+        for idx, (disease, prob) in enumerate(zip(bundle.diseases, prob_values)):
             threshold = active_thresholds[disease]
             prob_val = round(float(prob), 6)
             crossed = prob_val >= threshold
             diff = round(prob_val - threshold, 6)
             near = (not crossed) and (0.0 < (threshold - prob_val) <= margin)
+            disease_model_scores = {
+                arch: round(float(per_model_prob_lists[arch][idx]), 6)
+                for arch in bundle.architectures
+            }
+            for arch, arch_score in disease_model_scores.items():
+                individual_model_scores[arch][disease] = arch_score
+
             if crossed:
                 positive_findings.append(disease)
             elif near:
@@ -157,6 +170,7 @@ class CuraClassifier:
                     status="above_threshold" if crossed else "below_threshold",
                     near_threshold=near,
                     distance_from_threshold=diff,
+                    model_scores=disease_model_scores,
                 )
             )
 
@@ -208,6 +222,7 @@ class CuraClassifier:
             top_ranked_findings=top_ranked_findings,
             operating_profile=profile_id,
             operating_profile_label=profile_label,
+            individual_model_scores=individual_model_scores,
         )
         return result, per_model_probs
 

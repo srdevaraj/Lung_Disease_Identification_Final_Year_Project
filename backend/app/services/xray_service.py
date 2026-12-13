@@ -84,6 +84,9 @@ def _derive_classification_insights(
                 status=item.status,
                 near_threshold=near,
                 distance_from_threshold=dist,
+                model_scores=(
+                    dict(item.model_scores) if item.model_scores is not None else None
+                ),
             )
         )
 
@@ -161,6 +164,11 @@ def _to_classification_schema(
             status=item.status,
             near_threshold=bool(getattr(item, "near_threshold", False)),
             distance_from_threshold=getattr(item, "distance_from_threshold", None),
+            model_scores=(
+                dict(item.model_scores)
+                if getattr(item, "model_scores", None) is not None
+                else None
+            ),
         )
         for item in result.predictions
     ]
@@ -179,6 +187,12 @@ def _to_classification_schema(
         near_threshold_margin=effective_margin,
         quality_warnings=quality_warnings,
     )
+    raw_ind = getattr(result, "individual_model_scores", None)
+    individual_model_scores = (
+        {arch: dict(scores) for arch, scores in raw_ind.items()}
+        if isinstance(raw_ind, dict)
+        else None
+    )
     return ClassificationResponseSchema(
         model_name=result.model_name,
         ensemble_type=result.ensemble_type,
@@ -196,6 +210,7 @@ def _to_classification_schema(
         top_ranked_findings=top_ranked,
         operating_profile=op_profile,
         operating_profile_label=op_label,
+        individual_model_scores=individual_model_scores,
         final_result_summary=unified.final_result_summary,
         conclusion_text=unified.conclusion_text,
         final_result_details=FinalResultDetailsSchema(
@@ -246,9 +261,37 @@ def _orm_predictions_to_schema(record: XrayAnalysis) -> list[DiseasePredictionSc
             threshold=item.threshold,
             predicted=item.predicted,
             status=item.status,
+            model_scores=(
+                dict(item.model_scores)
+                if getattr(item, "model_scores", None) is not None
+                else None
+            ),
         )
         for item in record.predictions
     ]
+
+
+def _build_individual_model_scores_from_predictions(
+    predictions: list[DiseasePredictionSchema],
+    architectures: list[str],
+) -> Optional[dict[str, dict[str, float]]]:
+    """Reconstruct per-architecture score maps from persisted predictions when present."""
+    if not any(item.model_scores for item in predictions):
+        return None
+    arch_order = list(architectures) if architectures else []
+    for item in predictions:
+        if item.model_scores:
+            for arch in item.model_scores:
+                if arch not in arch_order:
+                    arch_order.append(arch)
+    reconstructed: dict[str, dict[str, float]] = {arch: {} for arch in arch_order}
+    for item in predictions:
+        if not item.model_scores:
+            continue
+        for arch in arch_order:
+            if arch in item.model_scores:
+                reconstructed[arch][item.disease_name] = float(item.model_scores[arch])
+    return reconstructed
 
 
 def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
@@ -264,6 +307,10 @@ def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
         margin=margin,
     )
     profile_id, profile_label = _infer_profile_from_predictions(predictions, settings=cfg)
+    individual_model_scores = _build_individual_model_scores_from_predictions(
+        predictions=predictions,
+        architectures=list(record.architectures or []),
+    )
     unified = build_final_result_and_conclusion(
         predictions_snapshot=[p.model_dump() for p in predictions],
         operating_profile=profile_id,
@@ -311,6 +358,7 @@ def _orm_to_response(record: XrayAnalysis) -> XrayAnalysisResponse:
             top_ranked_findings=top_ranked,
             operating_profile=profile_id,
             operating_profile_label=profile_label,
+            individual_model_scores=individual_model_scores,
             final_result_summary=unified.final_result_summary,
             conclusion_text=unified.conclusion_text,
             final_result_details=FinalResultDetailsSchema(
@@ -520,6 +568,7 @@ class XrayService:
                 threshold=item.threshold,
                 predicted=item.predicted,
                 status=item.status,
+                model_scores=item.model_scores,
             )
             for item in classification_schema.predictions
         ]

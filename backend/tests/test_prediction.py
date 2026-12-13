@@ -280,17 +280,43 @@ class TestCuraPipeline(unittest.TestCase):
             + per_model_probs["densenet169"]
             + per_model_probs["convnext_tiny"]
         ) / 3.0
+        self.assertIsNotNone(result.individual_model_scores)
+        assert result.individual_model_scores is not None
+        self.assertEqual(
+            list(result.individual_model_scores.keys()),
+            ["densenet121", "densenet169", "convnext_tiny"],
+        )
+        for arch in ("densenet121", "densenet169", "convnext_tiny"):
+            self.assertEqual(list(result.individual_model_scores[arch].keys()), EXPECTED_DISEASES)
+
         for idx, pred in enumerate(result.predictions):
             self.assertEqual(pred.disease_name, EXPECTED_DISEASES[idx])
             self.assertEqual(pred.threshold, EXPECTED_THRESHOLDS[pred.disease_name])
             self.assertAlmostEqual(pred.probability, float(manual_avg[0, idx]), places=5)
             self.assertEqual(pred.predicted, pred.probability >= pred.threshold)
+            self.assertIsNotNone(pred.model_scores)
+            assert pred.model_scores is not None
+            self.assertEqual(
+                set(pred.model_scores.keys()),
+                {"densenet121", "densenet169", "convnext_tiny"},
+            )
+            for arch in ("densenet121", "densenet169", "convnext_tiny"):
+                expected_arch_score = round(float(per_model_probs[arch][0, idx]), 6)
+                self.assertAlmostEqual(pred.model_scores[arch], expected_arch_score, places=6)
+                self.assertAlmostEqual(
+                    result.individual_model_scores[arch][pred.disease_name],
+                    expected_arch_score,
+                    places=6,
+                )
+            mean_of_three = sum(pred.model_scores.values()) / 3.0
+            self.assertAlmostEqual(pred.probability, mean_of_three, places=5)
 
-        # Verify PredictionService wrapper returns the same structured schema.
+        # Verify PredictionService wrapper returns the same structured schema including model_scores.
         service_result = service.classify_xray(synthetic_xray)
         self.assertEqual(service_result.diseases, EXPECTED_DISEASES)
         self.assertEqual(len(service_result.predictions), 14)
         self.assertEqual(service_result.device, "cpu")
+        self.assertEqual(service_result.individual_model_scores, result.individual_model_scores)
 
     def test_16bit_png_and_high_bit_depth_scaling_preserve_intensity(self) -> None:
         from io import BytesIO

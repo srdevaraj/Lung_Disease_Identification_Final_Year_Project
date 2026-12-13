@@ -31,6 +31,7 @@ class DiseasePrediction:
     status: str
     near_threshold: bool = False
     distance_from_threshold: Optional[float] = None
+    model_scores: Optional[dict[str, float]] = None
 
     def to_dict(self) -> dict:
         """Return a JSON-serializable dictionary representation."""
@@ -58,6 +59,7 @@ class CuraClassificationResult:
     top_ranked_findings: list[dict] = field(default_factory=list)
     operating_profile: str = "official_baseline"
     operating_profile_label: str = "Official Baseline Profile"
+    individual_model_scores: Optional[dict[str, dict[str, float]]] = None
 
     def to_dict(self) -> dict:
         """Return a JSON-serializable dictionary representation."""
@@ -78,6 +80,11 @@ class CuraClassificationResult:
             "top_ranked_findings": list(self.top_ranked_findings),
             "operating_profile": self.operating_profile,
             "operating_profile_label": self.operating_profile_label,
+            "individual_model_scores": (
+                {k: dict(v) for k, v in self.individual_model_scores.items()}
+                if self.individual_model_scores is not None
+                else None
+            ),
             "disclaimer": self.disclaimer,
         }
 

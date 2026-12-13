@@ -47,6 +47,7 @@ class DiseasePredictionSchema(BaseModel):
     status: str
     near_threshold: bool = False
     distance_from_threshold: Optional[float] = None
+    model_scores: Optional[dict[str, float]] = None
 
 
 class FinalResultFindingItemSchema(BaseModel):
@@ -99,6 +100,7 @@ class ClassificationResponseSchema(BaseModel):
     top_ranked_findings: list[TopRankedFindingSchema] = Field(default_factory=list)
     operating_profile: str = "official_baseline"
     operating_profile_label: str = "Official Baseline Profile"
+    individual_model_scores: Optional[dict[str, dict[str, float]]] = None
     final_result_summary: str = ""
     conclusion_text: str = ""
     final_result_details: Optional[FinalResultDetailsSchema] = None
